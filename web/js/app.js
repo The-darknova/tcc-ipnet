@@ -164,6 +164,7 @@
     $('ticket-start').innerHTML = ticketHtml(cfg);
     $('policy-editor').value = cfg.modelePolitique || '';
     brancherAideMemoire();
+    brancherScenario();
 
     const sauvegarde = localStorage.getItem('tcc-ipnet-team');
     if (sauvegarde) {
@@ -262,6 +263,70 @@
       $('policy-fb').textContent = err.message;
     }
   };
+
+  function htmlScenario() {
+    const i = cfg.iocs || {};
+    const ticket = (cfg.contenu && cfg.contenu.ticket) || {};
+    const ent = esc(i.ENTREPRISE || 'Nordik Logistics');
+    const hote = esc(i.HOTE || 'le poste');
+    const user = esc(i.UTILISATEUR || 'comptabilité');
+    const etapes = [
+      ['Facture', 'Une pièce jointe est ouverte sur le poste de la comptabilité.'],
+      ['Exécution', 'Un script lance un interpréteur sur la machine.'],
+      ['Sortie', 'Le pare-feu voit un flux qui ne ressemble pas au trafic habituel.'],
+      ['Jeton', 'La mémoire contient encore de quoi parler à un cluster.'],
+      ['Cluster', 'Un workload illégitime apparaît côté cloud.'],
+      ['Résilience', 'Contenir, puis empêcher le même geste de réussir encore.']
+    ];
+    const budget = [
+      ['Intro', 3, 'Ticket et console'],
+      ['Acte 1', 12, 'Mémoire du poste'],
+      ['Acte 2', 10, 'Pivot cloud'],
+      ['Acte 3', 12, 'Confinement et Kyverno'],
+      ['Finale', 3, 'Débrief']
+    ];
+    const maxMin = 12;
+    const xs = etapes.map((_, n) => 62 + n * 124);
+    const y = 52;
+    const ligne = xs[0] + ',' + y + ' ' + xs[xs.length - 1] + ',' + y;
+    const cercles = etapes.map((et, n) =>
+      '<g class="chain-node" style="--i:' + n + '">' +
+      '<circle cx="' + xs[n] + '" cy="' + y + '" r="16" />' +
+      '<text x="' + xs[n] + '" y="' + (y + 4) + '" text-anchor="middle">' + (n + 1) + '</text>' +
+      '<text class="chain-label" x="' + xs[n] + '" y="' + (y + 40) + '" text-anchor="middle">' + esc(et[0]) + '</text>' +
+      '</g>').join('');
+    const liste = etapes.map((et, n) =>
+      '<li style="--i:' + n + '"><span class="chain-k">' + (n + 1) + '</span><div><strong>' + esc(et[0]) + '</strong><p>' + esc(et[1]) + '</p></div></li>').join('');
+    const barres = budget.map((b, n) => {
+      const pct = Math.round(b[1] / maxMin * 100);
+      return '<div class="budget-row" style="--i:' + n + '"><span class="budget-name">' + esc(b[0]) + '</span>' +
+        '<span class="track" title="' + b[1] + ' min"><span class="fill" style="--w:' + pct + '%"></span></span>' +
+        '<span class="mono budget-min">' + b[1] + ' min</span><span class="muted small">' + esc(b[2]) + '</span></div>';
+    }).join('');
+    return '<p class="scenario-lead">Chez <strong>' + ent + '</strong>, le poste <code>' + hote + '</code> ' +
+      '(compte <code>' + user + '</code>) a ouvert une facture. Le ticket <code>' + esc(ticket.id || 'INC-2026-1042') + '</code> ' +
+      'demande de reconstituer l\'attaque, de suivre le passage vers le cloud, puis de contenir et de durcir.</p>' +
+      '<p class="muted small">Ce briefing décrit le cadre. Les indicateurs précis se trouvent dans la console, pas ici.</p>' +
+      '<h3>Chaîne de l\'incident</h3>' +
+      '<svg class="chain-svg" viewBox="0 0 744 118" role="img" aria-label="Chaîne en six étapes, de la facture à la résilience">' +
+      '<polyline class="chain-base" points="' + ligne + '" />' +
+      '<polyline class="chain-pulse" points="' + ligne + '" />' +
+      cercles + '</svg>' +
+      '<ol class="chain">' + liste + '</ol>' +
+      '<h3>Budget de 40 minutes</h3>' +
+      '<div class="budget" role="img" aria-label="Intro 3 minutes, acte 1 12 minutes, acte 2 10 minutes, acte 3 12 minutes, finale 3 minutes">' +
+      barres + '</div>';
+  }
+
+  function brancherScenario() {
+    const ouvrir = () => {
+      const boite = $('scenario');
+      $('scenario-body').innerHTML = htmlScenario();
+      if (!boite.open) boite.showModal();
+    };
+    if ($('btn-scenario')) $('btn-scenario').onclick = ouvrir;
+    if ($('btn-scenario-start')) $('btn-scenario-start').onclick = ouvrir;
+  }
 
   function brancherAideMemoire() {
     if (!$('btn-cheat') || !cfg.contenu.aideMemoire) return;

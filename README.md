@@ -227,8 +227,8 @@ curl -s localhost:8080/tcc-ipnet/api/health
 | `VOL_WORKERS` | `1` | concurrence `vol` en mode réel |
 
 `.env` n'est pas lu par le binaire. Docker Compose l'utilise seulement pour
-`ADMIN_TOKEN`, `BASE_PATH`, `BIND_ADDR` et `PORT`. Le premier démarrage émet
-20 codes d'équipe ; la console admin peut en ajouter, sans plafond.
+`ADMIN_TOKEN`, `BASE_PATH`, `BIND_ADDR` et `PORT`. Un seul code d'accès est
+partagé par toutes les équipes ; le nom d'équipe distingue les sessions.
 
 ### API
 
@@ -246,7 +246,7 @@ Routes HTTP, préfixées par `BASE_PATH` :
 | `POST /api/policy` | évaluer une politique Kyverno (`code`, `yaml`) |
 | `GET /api/leaderboard` | classement |
 | `WS /api/ws?code=…` | terminal (WebSocket) |
-| `/api/admin/*` | `codes` (GET, ou POST `{"n":…}` pour en ajouter), `reset`, `replay`, `leaderboard` — exigent `X-Admin-Token` |
+| `/api/admin/*` | `codes` (le code d'accès unique), `reset`, `replay`, `leaderboard` — exigent `X-Admin-Token` |
 
 ---
 

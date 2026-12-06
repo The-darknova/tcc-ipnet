@@ -25,13 +25,10 @@ func main() {
 		panic(err)
 	}
 	var reinit struct {
-		Codes []string `json:"codes"`
+		Code string `json:"code"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&reinit)
 	resp.Body.Close()
-	if len(reinit.Codes) < n {
-		n = len(reinit.Codes)
-	}
 	pol, _ := os.ReadFile("content/policies/template-kyverno.yaml")
 	var okN, errN atomic.Int64
 	var wg sync.WaitGroup
@@ -40,12 +37,15 @@ func main() {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			code := reinit.Codes[i]
 			nom := fmt.Sprintf("ÉquipeCharge-%02d", i+1)
-			if err := post(base+"/api/join", map[string]string{"code": code, "nom": nom}, nil); err != nil {
+			var inscrit struct {
+				Code string `json:"code"`
+			}
+			if err := post(base+"/api/join", map[string]string{"code": reinit.Code, "nom": nom}, &inscrit); err != nil {
 				errN.Add(1)
 				return
 			}
+			code := inscrit.Code
 			reponses := map[string]string{
 				"a1-1": "powershell.exe", "a1-2": "updater.exe", "a1-3": "11.0.0.180:8443", "a1-4": "compta-backup",
 				"a2-1": "node-exporter-sync", "a2-2": "registry.nordik.internal/tools/xmrig-lab:3.2",

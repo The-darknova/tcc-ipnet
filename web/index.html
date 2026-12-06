@@ -16,6 +16,7 @@
     <div class="hud-item"><span class="hud-label">Points</span><span class="hud-value mono" id="hud-score">0</span></div>
     <div class="hud-item"><span class="hud-label">Résilience</span><span class="hud-value mono" id="hud-res">0</span></div>
   </div>
+  <button class="btn ghost" id="btn-scenario" type="button">Scénario</button>
   <button class="btn ghost" id="btn-cheat" type="button">Aide-mémoire</button>
   <button class="btn ghost" id="btn-reset" type="button">Quitter</button>
 </header>
@@ -25,11 +26,14 @@
     <p class="eyebrow">tcc-ipnet · 40 min · Volatility + Cloud native</p>
     <h1 id="start-title">De l'attaque à la résilience</h1>
     <div class="ticket" id="ticket-start"></div>
+    <button class="btn" id="btn-scenario-start" type="button">Voir le scénario</button>
     <form id="join-form">
-      <label for="team-code">Code d'équipe (fourni par le formateur)</label>
-      <input id="team-code" required maxlength="12" placeholder="ex. a1b2c3" autocomplete="off" spellcheck="false">
+      <label for="team-code">Code d'accès (le même pour toutes les équipes)</label>
+      <input id="team-code" type="text" required maxlength="12" placeholder="7f3a9c" autocomplete="off" spellcheck="false" inputmode="text" aria-describedby="code-hint">
+      <p class="field-hint" id="code-hint">6 caractères hexadécimaux</p>
       <label for="team-name">Nom d'équipe</label>
-      <input id="team-name" required minlength="2" maxlength="30" placeholder="ex. Équipe bleue 3">
+      <input id="team-name" type="text" required minlength="2" maxlength="30" placeholder="Les sentinelles" autocomplete="off" spellcheck="false" aria-describedby="name-hint">
+      <p class="field-hint" id="name-hint">2 à 30 caractères, le même nom retrouve votre session</p>
       <button class="btn primary big" type="submit">Rejoindre le lab</button>
       <p class="err" id="join-err"></p>
     </form>
@@ -77,6 +81,19 @@
     </div>
   </aside>
 </div>
+
+<dialog id="scenario" class="scenario" aria-labelledby="scenario-title">
+  <form method="dialog">
+    <div class="scenario-head">
+      <div>
+        <p class="eyebrow">Briefing joueur</p>
+        <h2 id="scenario-title">Scénario</h2>
+      </div>
+      <button class="btn primary" value="close">Fermer</button>
+    </div>
+    <div id="scenario-body"></div>
+  </form>
+</dialog>
 
 <dialog id="cheat">
   <form method="dialog">

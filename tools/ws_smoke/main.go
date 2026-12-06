@@ -19,13 +19,20 @@ func main() {
 	req.Header.Set("X-Admin-Token", "dev")
 	resp, _ := http.DefaultClient.Do(req)
 	var reinit struct {
-		Codes []string `json:"codes"`
+		Code string `json:"code"`
 	}
 	json.NewDecoder(resp.Body).Decode(&reinit)
 	resp.Body.Close()
-	code := reinit.Codes[0]
-	http.Post(base+"/api/join", "application/json", bytes.NewReader([]byte(`{"code":"`+code+`","nom":"WS"}`)))
-	wsURL := "ws://127.0.0.1:8080/tcc-ipnet/api/ws?code=" + code
+	inscription, err := http.Post(base+"/api/join", "application/json", bytes.NewReader([]byte(`{"code":"`+reinit.Code+`","nom":"WS"}`)))
+	if err != nil {
+		panic(err)
+	}
+	var equipe struct {
+		Code string `json:"code"`
+	}
+	json.NewDecoder(inscription.Body).Decode(&equipe)
+	inscription.Body.Close()
+	wsURL := "ws://127.0.0.1:8080/tcc-ipnet/api/ws?code=" + equipe.Code
 	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	if err != nil {
 		panic(err)

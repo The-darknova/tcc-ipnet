@@ -69,7 +69,7 @@ Le pare-feu NDR a remonté des connexions sortantes inhabituelles depuis le post
 
 | Phase | Durée | Contenu |
 |---|---|---|
-| Intro | 3 min | Ticket, codes d'équipe, terminal |
+| Intro | 3 min | Ticket, code d'accès, terminal |
 | Acte 1 — Attaque | 12 min | 4 questions Volatility (+ jeton k8s) |
 | Acte 2 — Pivot cloud | 10 min | Audit + Falco + kubectl simulé |
 | Acte 3 — Réponse → résilience | 12 min | Confinement + Kyverno |

@@ -14,10 +14,9 @@
     <label for="tok">Jeton administrateur</label>
     <input id="tok" type="password" placeholder="ADMIN_TOKEN">
     <div class="row" style="margin-top:1rem">
-      <button class="btn primary" id="btn-codes" type="button">Charger les codes</button>
-      <input id="ajout" type="number" min="1" max="500" value="10" aria-label="Nombre de codes à ajouter">
-      <button class="btn" id="btn-add" type="button">Ajouter des codes</button>
+      <button class="btn primary" id="btn-codes" type="button">Afficher le code</button>
       <button class="btn" id="btn-lb" type="button">Classement</button>
+      <button class="btn" id="btn-board" type="button">Projeter</button>
       <button class="btn" id="btn-replay" type="button">▶ Rejouer l'attaque</button>
       <button class="btn danger" id="btn-reset" type="button">Réinitialisation complète</button>
     </div>
@@ -36,9 +35,9 @@ async function api(chemin, opt={}) {
 }
 const afficher = (x) => document.getElementById('out').textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2);
 document.getElementById('btn-codes').onclick = async () => afficher(await api('/api/admin/codes'));
-document.getElementById('btn-add').onclick = async () => {
-  const n = Number(document.getElementById('ajout').value);
-  afficher(await api('/api/admin/codes', { method:'POST', body: JSON.stringify({ n }) }));
+document.getElementById('btn-board').onclick = () => {
+  sessionStorage.setItem('tcc-admin-token', document.getElementById('tok').value);
+  window.open(bp + '/dashboard', 'tcc-dashboard');
 };
 document.getElementById('btn-lb').onclick = async () => {
   const liste = await api('/api/admin/leaderboard');
@@ -49,7 +48,7 @@ document.getElementById('btn-lb').onclick = async () => {
 };
 document.getElementById('btn-replay').onclick = async () => afficher(await api('/api/admin/replay', { method:'POST', body:'{}' }));
 document.getElementById('btn-reset').onclick = async () => {
-  if (!confirm('Réinitialiser TOUTES les équipes et régénérer les codes ?')) return;
+  if (!confirm('Réinitialiser TOUTES les équipes et régénérer le code d\'accès ?')) return;
   afficher(await api('/api/admin/reset', { method:'POST', body:'{}' }));
 };
 </script>

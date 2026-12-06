@@ -9,16 +9,16 @@
 - [ ] Image Docker buildée ; `ADMIN_TOKEN` fort (≠ `changez-moi`)
 - [ ] Reverse proxy + `BASE_PATH=/tcc-ipnet` + WebSocket testés (`deploy/reverse-proxy.md`)
 - [ ] Parcours solo complet (join → actes 1–3 → Kyverno → fin)
-- [ ] Codes imprimés / projetés (admin → Charger les codes)
+- [ ] Code d'accès projeté (admin → Afficher le code)
 - [ ] Corrigé `docs/answer-key.md` hors de vue des étudiants
 - [ ] Trame de débrief lue (`docs/scenario.md` §6)
 
 ## Jour J (−15 min)
 
 - [ ] Conteneur up ; `GET /tcc-ipnet/api/health` → `ok`
-- [ ] Administration : réinitialisation si besoin ; page classement / rejeu prête sur projecteur
+- [ ] Administration : réinitialisation si besoin ; `/tcc-ipnet/dashboard` ouvert sur le projecteur (bouton Projeter)
 - [ ] Intro 3 min : thème *résilience*, pas de pentest libre ; une instance partagée
-- [ ] Distribuer les codes (1 par équipe). S'il en manque : admin → Ajouter des codes
+- [ ] Donner le code d'accès unique ; chaque équipe choisit son nom
 
 ## Pendant le lab
 

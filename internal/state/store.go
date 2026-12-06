@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,16 +19,10 @@ const (
 	StatutPassee  = "passee"
 )
 
-// codesInitiaux est le premier lot remis au formateur quand aucun code n'est
-// encore enregistré. Ce n'est pas un plafond : AjouterCodes en émet d'autres,
-// et chaque code peut inscrire une équipe.
-const codesInitiaux = 20
-
 var (
 	ErrEquipeDejaInscrite = errors.New("équipe déjà inscrite")
 	ErrEquipeIntrouvable  = errors.New("équipe introuvable")
-	ErrCodeInvalide       = errors.New("code d'équipe invalide")
-	ErrNombreCodes        = errors.New("nombre de codes : 1 à 500")
+	ErrCodeInvalide       = errors.New("code d'accès invalide")
 )
 
 // EtatEtape décrit l'avancement d'une équipe sur une étape.
@@ -57,7 +52,7 @@ type VueCluster struct {
 
 // Equipe est l'état complet d'une équipe pendant la session.
 type Equipe struct {
-	Code             string               `json:"code"`
+	Code             string               `json:"code"` // identifiant de session, distinct du code d'accès partagé
 	Nom              string               `json:"nom"`
 	ArriveeLe        int64                `json:"arriveeLe"`
 	DebutLe          int64                `json:"debutLe"`
@@ -70,16 +65,17 @@ type Equipe struct {
 	DetailResilience map[string]bool      `json:"detailResilience,omitempty"`
 }
 
-// Depot conserve les équipes et les codes d'inscription, et les persiste sur disque.
+// Depot conserve les équipes et le code d'accès unique, et les persiste sur disque.
 type Depot struct {
 	mu               sync.Mutex
 	chemin           string
-	CodesInscription []string           `json:"codesInscription"` // codes remis par le formateur
-	Equipes          map[string]*Equipe `json:"equipes"`          // clé = code
+	CodeEntree       string             `json:"codeEntree"`                 // un seul code, partagé par toutes les équipes
+	CodesInscription []string           `json:"codesInscription,omitempty"` // ancien format, retiré au chargement
+	Equipes          map[string]*Equipe `json:"equipes"`                    // clé = identifiant de session
 }
 
 func Nouveau(chemin string) (*Depot, error) {
-	d := &Depot{chemin: chemin, Equipes: map[string]*Equipe{}, CodesInscription: nil}
+	d := &Depot{chemin: chemin, Equipes: map[string]*Equipe{}}
 	_ = os.MkdirAll(filepath.Dir(chemin), 0o755)
 	if b, err := os.ReadFile(chemin); err == nil {
 		_ = json.Unmarshal(b, d)
@@ -87,11 +83,25 @@ func Nouveau(chemin string) (*Depot, error) {
 			d.Equipes = map[string]*Equipe{}
 		}
 	}
-	if len(d.CodesInscription) == 0 {
-		d.CodesInscription = genererCodes(codesInitiaux, nil)
-		_ = d.enregistrerVerrouille()
-	}
+	d.assurerCodeEntree()
 	return d, nil
+}
+
+// assurerCodeEntree garantit un code d'accès qui n'est l'identifiant d'aucune équipe.
+func (d *Depot) assurerCodeEntree() {
+	_, occupe := d.Equipes[d.CodeEntree]
+	if d.CodeEntree != "" && !occupe && len(d.CodesInscription) == 0 {
+		return
+	}
+	if d.CodeEntree == "" || occupe {
+		pris := map[string]struct{}{}
+		for k := range d.Equipes {
+			pris[k] = struct{}{}
+		}
+		d.CodeEntree = genererCodes(1, pris)[0]
+	}
+	d.CodesInscription = nil
+	_ = d.enregistrerVerrouille()
 }
 
 func genererCodes(n int, pris map[string]struct{}) []string {
@@ -125,29 +135,10 @@ func (d *Depot) enregistrerVerrouille() error {
 	return os.Rename(tmp, d.chemin)
 }
 
-func (d *Depot) Codes() []string {
+func (d *Depot) Code() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return append([]string{}, d.CodesInscription...)
-}
-
-// AjouterCodes émet n codes inédits et les ajoute au lot, sans plafond total.
-func (d *Depot) AjouterCodes(n int) ([]string, error) {
-	if n < 1 || n > 500 {
-		return nil, ErrNombreCodes
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	pris := make(map[string]struct{}, len(d.CodesInscription))
-	for _, c := range d.CodesInscription {
-		pris[c] = struct{}{}
-	}
-	nouveaux := genererCodes(n, pris)
-	d.CodesInscription = append(d.CodesInscription, nouveaux...)
-	if err := d.enregistrerVerrouille(); err != nil {
-		return nil, err
-	}
-	return nouveaux, nil
+	return d.CodeEntree
 }
 
 func clusterInitial() VueCluster {
@@ -173,37 +164,50 @@ func (d *Depot) Inscrire(code, nom string, idsEtapes []string) (*Equipe, error) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	code = normaliserCode(code)
-	valide := false
-	for _, c := range d.CodesInscription {
-		if c == code {
-			valide = true
-			break
-		}
+	if e, existe := d.Equipes[code]; existe && code != d.CodeEntree {
+		// identifiant de session : on reprend cette équipe
+		return e, nil
 	}
-	if !valide {
+	if code != d.CodeEntree {
 		return nil, ErrCodeInvalide
 	}
-	if e, existe := d.Equipes[code]; existe {
-		// même code : on reprend la session existante
-		return e, nil
+	cle := normaliserNom(nom)
+	for _, e := range d.Equipes {
+		if normaliserNom(e.Nom) == cle {
+			return e, nil
+		}
 	}
 	etapes := map[string]EtatEtape{}
 	for _, id := range idsEtapes {
 		etapes[id] = EtatEtape{Statut: StatutOuverte}
 	}
 	maintenant := time.Now().UnixMilli()
+	id := genererCodes(1, d.identifiantsPris())[0]
 	e := &Equipe{
-		Code: code, Nom: nom, ArriveeLe: maintenant, DebutLe: maintenant,
+		Code: id, Nom: nom, ArriveeLe: maintenant, DebutLe: maintenant,
 		Etapes: etapes, Cluster: clusterInitial(), Confinement: Confinement{},
 		DetailResilience: map[string]bool{},
 	}
-	d.Equipes[code] = e
+	d.Equipes[id] = e
 	_ = d.enregistrerVerrouille()
 	return e, nil
 }
 
+func (d *Depot) identifiantsPris() map[string]struct{} {
+	pris := map[string]struct{}{d.CodeEntree: {}}
+	for k := range d.Equipes {
+		pris[k] = struct{}{}
+	}
+	return pris
+}
+
 func normaliserCode(c string) string {
 	return minusculesSansEspaces(c)
+}
+
+func normaliserNom(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func minusculesSansEspaces(s string) string {
@@ -285,12 +289,9 @@ func (d *Depot) Classement() []map[string]any {
 func (d *Depot) ReinitialiserTout() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	n := len(d.CodesInscription)
-	if n == 0 {
-		n = codesInitiaux
-	}
 	d.Equipes = map[string]*Equipe{}
-	d.CodesInscription = genererCodes(n, nil)
+	d.CodesInscription = nil
+	d.CodeEntree = genererCodes(1, nil)[0]
 	_ = d.enregistrerVerrouille()
 }
 

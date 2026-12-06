@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tableau — tcc-ipnet</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="board">
+<header class="board-top">
+  <div>
+    <p class="eyebrow" id="board-kicker">tcc-ipnet</p>
+    <h1 id="board-title">Classement</h1>
+  </div>
+  <div class="board-code" id="board-code" hidden>
+    <span class="hud-label">Code d'accès</span>
+    <span class="board-code-val" id="board-code-val"></span>
+  </div>
+  <div class="board-live">
+    <span class="dot" id="board-dot"></span>
+    <time id="board-clock"></time>
+    <span id="board-status">en direct</span>
+  </div>
+</header>
+<ol class="board-list" id="board-list" aria-live="polite"></ol>
+<script>
+(function () {
+  const bp = location.pathname.includes('/tcc-ipnet') ? '/tcc-ipnet' : '';
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const $ = id => document.getElementById(id);
+  let totalEtapes = 12;
+  let precedent = {};
+  let signature = '';
+
+  function duree(ms) {
+    const s = Math.max(0, Math.floor((ms || 0) / 1000));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function puce(ok, label) {
+    return '<span class="board-pip' + (ok ? ' on' : '') + '">' + label + '</span>';
+  }
+
+  function ligne(e, i) {
+    const c = e.confinement || {};
+    const faits = e.resolues || 0;
+    const pct = Math.max(0, Math.min(100, Math.round(faits / totalEtapes * 100)));
+    const monte = precedent[e.nom] != null && e.points > precedent[e.nom];
+    return '<li class="board-row' + (i === 0 ? ' lead' : '') + (e.termine ? ' done' : '') + '">' +
+      '<span class="board-rank">' + (i + 1) + '</span>' +
+      '<div class="board-id"><strong>' + esc(e.nom) + '</strong>' +
+      '<span class="board-meta">' + duree(e.dureeMs) + (e.termine ? ' · terminé' : '') + '</span></div>' +
+      '<div class="board-progress"><span class="board-track"><span class="board-fill" style="width:' + pct + '%"></span></span>' +
+      '<span class="board-meta">' + faits + '/' + totalEtapes + '</span></div>' +
+      '<div class="board-pips">' + puce(c.podSupprime, 'Pod') + puce(c.jetonRevoque, 'Jeton') + puce(c.netpolAppliquee, 'Netpol') + '</div>' +
+      '<div class="board-score' + (monte ? ' up' : '') + '"><span class="board-points">' + (e.points || 0) + '</span>' +
+      '<span class="board-meta">résilience ' + (e.resilience || 0) + '</span></div></li>';
+  }
+
+  function dessiner(liste) {
+    const sig = JSON.stringify(liste);
+    if (sig === signature) return;
+    const html = liste.length
+      ? liste.map(ligne).join('')
+      : '<li class="board-empty">En attente des équipes</li>';
+    $('board-list').innerHTML = html;
+    signature = sig;
+    const suivant = {};
+    liste.forEach(e => { suivant[e.nom] = e.points || 0; });
+    precedent = suivant;
+  }
+
+  async function charger() {
+    try {
+      const r = await fetch(bp + '/api/leaderboard');
+      if (!r.ok) throw new Error(String(r.status));
+      dessiner(await r.json());
+      $('board-status').textContent = 'en direct';
+      $('board-dot').classList.remove('off');
+    } catch (_) {
+      $('board-status').textContent = 'hors ligne';
+      $('board-dot').classList.add('off');
+    }
+  }
+
+  async function codeAcces() {
+    const tok = sessionStorage.getItem('tcc-admin-token') || '';
+    if (!tok) return;
+    try {
+      const r = await fetch(bp + '/api/admin/codes', { headers: { 'X-Admin-Token': tok } });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j.code) return;
+      $('board-code-val').textContent = j.code;
+      $('board-code').hidden = false;
+    } catch (_) {}
+  }
+
+  function horloge() {
+    $('board-clock').textContent = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  fetch(bp + '/api/config').then(r => r.json()).then(cfg => {
+    if (cfg.titre) $('board-title').textContent = cfg.titre;
+    const n = cfg.etapes && Object.keys(cfg.etapes).length;
+    if (n) totalEtapes = n;
+    charger();
+  }).catch(() => charger());
+
+  codeAcces();
+  horloge();
+  setInterval(horloge, 10000);
+  setInterval(charger, 2000);
+})();
+</script>
+</body>
+</html>

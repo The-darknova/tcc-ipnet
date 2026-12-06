@@ -80,6 +80,10 @@ func (s *Serveur) Gestionnaire() http.Handler {
 			http.ServeFile(w, r, filepath.Join(racineWeb, "admin.html"))
 			return
 		}
+		if chemin == "/dashboard" || chemin == "/dashboard/" {
+			http.ServeFile(w, r, filepath.Join(racineWeb, "dashboard.html"))
+			return
+		}
 		r.URL.Path = chemin
 		fs.ServeHTTP(w, r)
 	})
@@ -342,31 +346,12 @@ func (s *Serveur) gererAdminCodes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "méthode non autorisée", http.StatusMethodNotAllowed)
 		return
 	}
-	if r.Method == http.MethodPost && r.Body != nil {
-		var req struct {
-			N int `json:"n"`
-		}
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil && err != io.EOF {
-			s.json(w, 400, map[string]string{"error": "JSON invalide"})
-			return
-		}
-		if req.N != 0 {
-			ajoutes, err := s.Depot.AjouterCodes(req.N)
-			if err != nil {
-				s.json(w, 400, map[string]string{"error": err.Error()})
-				return
-			}
-			s.json(w, 200, map[string]any{"ajoutes": ajoutes, "codes": s.Depot.Codes()})
-			return
-		}
-	}
-	s.json(w, 200, map[string]any{"codes": s.Depot.Codes()})
+	s.json(w, 200, map[string]any{"code": s.Depot.Code()})
 }
 
 func (s *Serveur) gererAdminReinit(w http.ResponseWriter, r *http.Request) {
 	s.Depot.ReinitialiserTout()
-	s.json(w, 200, map[string]any{"ok": true, "codes": s.Depot.Codes()})
+	s.json(w, 200, map[string]any{"ok": true, "code": s.Depot.Code()})
 }
 
 func (s *Serveur) gererAdminRejeu(w http.ResponseWriter, r *http.Request) {

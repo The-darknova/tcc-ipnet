@@ -157,7 +157,7 @@ Pourquoi chaque option :
 |---|---|
 | `--read-only` | le rootfs n'est jamais écrit ; seul `/data` et `/tmp` le sont |
 | `--tmpfs /tmp:size=64m` | zone temporaire du CLI Kyverno (politiques évaluées) |
-| `-v tcc-ipnet-data:/data` | persiste `state.json` : codes d'équipe, scores |
+| `-v tcc-ipnet-data:/data` | persiste `state.json` : code d'accès, équipes, scores |
 | `-p 127.0.0.1:8080` | **ne jamais publier sur `0.0.0.0`** : le proxy termine TLS |
 | `--user 65532:65532` | l'utilisateur `nonroot` de distroless |
 | `--cap-drop ALL` | rien n'est requis ; le binaire n'ouvre aucun port privilégié |
@@ -171,10 +171,9 @@ docker logs tcc-ipnet
 # tcc-ipnet écoute sur :8080 (BASE_PATH="/tcc-ipnet")
 ```
 
-Le premier `state.json` contient 20 codes d'équipe. Pour en émettre d'autres,
-`POST /tcc-ipnet/api/admin/codes` avec `{"n":10}` et l'en-tête `X-Admin-Token`,
-ou le bouton **Ajouter des codes** de la console. Rien ne plafonne le nombre
-d'équipes.
+Un seul code d'accès est partagé par toutes les équipes. La console formateur
+l'affiche (**Afficher le code**). Deux équipes du même nom reprennent la même
+session. **Réinitialisation complète** efface les équipes et renouvelle ce code.
 
 ---
 
@@ -239,7 +238,7 @@ Test complet en une commande, côté hôte :
 
 ```bash
 CODE=$(curl -s -H "X-Admin-Token: $ADMIN_TOKEN" \
-  localhost:8080/tcc-ipnet/api/admin/codes | python3 -c 'import json,sys;print(json.load(sys.stdin)["codes"][0])')
+  localhost:8080/tcc-ipnet/api/admin/codes | python3 -c 'import json,sys;print(json.load(sys.stdin)["code"])')
 curl -s -X POST -H 'Content-Type: application/json' \
   -d "{\"code\":\"$CODE\",\"nom\":\"Recette\"}" localhost:8080/tcc-ipnet/api/join
 ```
@@ -257,7 +256,7 @@ docker run --rm -v tcc-ipnet-data:/data -v "$PWD":/out alpine \
 
 Entre deux groupes, pas besoin de redémarrer le conteneur : la console
 formateur (`/tcc-ipnet/admin`) a un bouton **Réinitialisation complète** qui
-régénère les codes et efface les équipes.
+régénère le code d'accès et efface les équipes.
 
 Après une mise à jour d'image :
 
