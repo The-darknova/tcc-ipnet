@@ -1,0 +1,6 @@
+# Sortie illustrative — windows.envars --pid <PID_kubectl>
+# VALEURS FICTIVES : régénérez depuis votre dump via tools/gen_vol_cache.sh
+PID  PPID Process  Block  Variable  Value
+8812 4120 kubectl  0x…    KUBECONFIG  C:\Users\ratz\.kube\config
+8812 4120 kubectl  0x…    KUBERNETES_SERVICE_HOST  11.0.0.240
+8812 4120 kubectl  0x…    USERNAME  ratz

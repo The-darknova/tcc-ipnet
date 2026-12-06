@@ -1,0 +1,8 @@
+{
+  "windows.info": "windows.info.txt",
+  "windows.pstree": "windows.pstree.txt",
+  "windows.pslist": "windows.pstree.txt",
+  "windows.cmdline": "windows.cmdline.txt",
+  "windows.netscan": "windows.netscan.txt",
+  "windows.envars": "windows.envars.txt"
+}

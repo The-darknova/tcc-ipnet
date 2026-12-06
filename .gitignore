@@ -1,0 +1,7 @@
+/data/
+/bin/
+*.zip
+.env
+state.json
+evidence/*
+!evidence/README.md

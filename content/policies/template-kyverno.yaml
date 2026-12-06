@@ -1,0 +1,55 @@
+# Modèle à compléter — politique de résilience Nordik Logistics
+# Objectif : bloquer les pods privilégiés, les hostPath, et les images hors registres approuvés.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: nordik-baseline
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    # Règle 1 : interdire privileged: true
+    - name: deny-privileged
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+      validate:
+        message: "Les conteneurs privilégiés sont interdits chez Nordik Logistics."
+        pattern:
+          spec:
+            =(ephemeralContainers):
+              - =(securityContext):
+                  =(privileged): "false"
+            =(initContainers):
+              - =(securityContext):
+                  =(privileged): "false"
+            containers:
+              - =(securityContext):
+                  =(privileged): "false"
+    # Règle 2 : interdire hostPath (TODO étudiants : décommenter / compléter)
+    - name: deny-hostpath
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+      validate:
+        message: "hostPath est interdit."
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.volumes[].hostPath || `[]` }}"
+                operator: NotEquals
+                value: []
+    # Règle 3 : registres autorisés uniquement (complétez la liste)
+    - name: allowed-registries
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+      validate:
+        message: "Image hors registres approuvés (ghcr.io/nordik-logistics/, registry.nordik.internal/)."
+        foreach:
+          - list: "request.object.spec.containers[]"
+            pattern:
+              image: "ghcr.io/nordik-logistics/* | registry.nordik.internal/*"

@@ -1,0 +1,18 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: weak-baseline
+spec:
+  validationFailureAction: Enforce
+  rules:
+    - name: require-label
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+      validate:
+        message: "label app requis"
+        pattern:
+          metadata:
+            labels:
+              app: "?*"

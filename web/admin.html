@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Administration — tcc-ipnet</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main class="start">
+  <div class="start-card wide">
+    <p class="eyebrow">Formateur</p>
+    <h1>Console tcc-ipnet</h1>
+    <label for="tok">Jeton administrateur</label>
+    <input id="tok" type="password" placeholder="ADMIN_TOKEN">
+    <div class="row" style="margin-top:1rem">
+      <button class="btn primary" id="btn-codes" type="button">Charger les codes</button>
+      <input id="ajout" type="number" min="1" max="500" value="10" aria-label="Nombre de codes à ajouter">
+      <button class="btn" id="btn-add" type="button">Ajouter des codes</button>
+      <button class="btn" id="btn-lb" type="button">Classement</button>
+      <button class="btn" id="btn-replay" type="button">▶ Rejouer l'attaque</button>
+      <button class="btn danger" id="btn-reset" type="button">Réinitialisation complète</button>
+    </div>
+    <pre class="out" id="out" style="margin-top:1rem;min-height:200px"></pre>
+    <table class="attack" id="tbl"></table>
+  </div>
+</main>
+<script>
+const base = document.querySelector('base')?.href || location.pathname.replace(/\/admin\/?$/, '') || '';
+const bp = location.pathname.includes('/tcc-ipnet') ? '/tcc-ipnet' : (base.replace(/\/$/, '') || '');
+async function api(chemin, opt={}) {
+  const tok = document.getElementById('tok').value;
+  const r = await fetch(bp + chemin, { ...opt, headers: { 'Content-Type':'application/json', 'X-Admin-Token': tok, ...(opt.headers||{}) } });
+  const t = await r.text();
+  try { return JSON.parse(t); } catch { return { brut:t, statut:r.status }; }
+}
+const afficher = (x) => document.getElementById('out').textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2);
+document.getElementById('btn-codes').onclick = async () => afficher(await api('/api/admin/codes'));
+document.getElementById('btn-add').onclick = async () => {
+  const n = Number(document.getElementById('ajout').value);
+  afficher(await api('/api/admin/codes', { method:'POST', body: JSON.stringify({ n }) }));
+};
+document.getElementById('btn-lb').onclick = async () => {
+  const liste = await api('/api/admin/leaderboard');
+  const tb = document.getElementById('tbl');
+  tb.innerHTML = '<tr><th>#</th><th>Équipe</th><th>Points</th><th>Résilience</th><th>Terminé</th></tr>' +
+    (liste||[]).map((e,i)=>`<tr><td>${i+1}</td><td>${e.nom}</td><td>${e.points}</td><td>${e.resilience}</td><td>${e.termine?'✔':''}</td></tr>`).join('');
+  afficher(liste);
+};
+document.getElementById('btn-replay').onclick = async () => afficher(await api('/api/admin/replay', { method:'POST', body:'{}' }));
+document.getElementById('btn-reset').onclick = async () => {
+  if (!confirm('Réinitialiser TOUTES les équipes et régénérer les codes ?')) return;
+  afficher(await api('/api/admin/reset', { method:'POST', body:'{}' }));
+};
+</script>
+</body>
+</html>

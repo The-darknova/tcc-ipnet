@@ -1,0 +1,21 @@
+{
+  "_commentaire": "Synchroniser avec content/flags.json (section iocs). Valeurs alignées sur les VM KVM locales (Priv0).",
+  "VICTIM_IP": "11.0.0.231",
+  "C2_IP": "11.0.0.180",
+  "C2_PORT": 8443,
+  "STAGING_PORT": 8080,
+  "PAYLOAD_NAME": "updater.exe",
+  "PAYLOAD_DIR": "%APPDATA%\\Microsoft\\Updater",
+  "RUN_VALUE": "OfficeSyncHelper",
+  "DOCUMENT": "Facture_Octobre_2026.docm",
+  "USER": "ratz",
+  "INJECT_TARGET": "notepad.exe",
+  "INJECT_BANNER": "LAB-INJECT:TCC-IPNET",
+  "K8S_API": "https://11.0.0.240:6443",
+  "K8S_SA": "compta-backup",
+  "K8S_NS": "finance",
+  "MAL_IMAGE": "registry.nordik.internal/tools/xmrig-lab:3.2",
+  "BUILD": "19041",
+  "WINDOWS_BUILDLAB": "19041.vb_release.191206-1406",
+  "PARENT": "cmd.exe"
+}

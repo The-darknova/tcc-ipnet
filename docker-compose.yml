@@ -1,0 +1,26 @@
+# Dev / démo locale. Prod VPS : préférer un `docker run` (voir README).
+name: tcc-ipnet
+services:
+  lab:
+    build: .
+    image: tcc-ipnet:latest
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    volumes:
+      - labdata:/data
+    environment:
+      BASE_PATH: ${BASE_PATH:-/tcc-ipnet}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-changez-moi}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${PORT:-8080}:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    user: "65532:65532"
+volumes:
+  labdata:

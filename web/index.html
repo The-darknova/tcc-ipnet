@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tcc-ipnet — De l'attaque à la résilience</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="vendor/xterm.css">
+</head>
+<body>
+<header class="topbar" id="topbar" hidden>
+  <div class="brand"><span class="dot"></span> tcc-ipnet <span class="muted">//</span> <span id="brand-title">Nordik Logistics</span></div>
+  <div class="hud">
+    <div class="hud-item"><span class="hud-label">Équipe</span><span class="hud-value" id="hud-team">-</span></div>
+    <div class="hud-item"><span class="hud-label">Temps</span><span class="hud-value mono" id="hud-timer">00:00</span></div>
+    <div class="hud-item"><span class="hud-label">Points</span><span class="hud-value mono" id="hud-score">0</span></div>
+    <div class="hud-item"><span class="hud-label">Résilience</span><span class="hud-value mono" id="hud-res">0</span></div>
+  </div>
+  <button class="btn ghost" id="btn-cheat" type="button">Aide-mémoire</button>
+  <button class="btn ghost" id="btn-reset" type="button">Quitter</button>
+</header>
+
+<main id="screen-start" class="start">
+  <div class="start-card">
+    <p class="eyebrow">tcc-ipnet · 40 min · Volatility + Cloud native</p>
+    <h1 id="start-title">De l'attaque à la résilience</h1>
+    <div class="ticket" id="ticket-start"></div>
+    <form id="join-form">
+      <label for="team-code">Code d'équipe (fourni par le formateur)</label>
+      <input id="team-code" required maxlength="12" placeholder="ex. a1b2c3" autocomplete="off" spellcheck="false">
+      <label for="team-name">Nom d'équipe</label>
+      <input id="team-name" required minlength="2" maxlength="30" placeholder="ex. Équipe bleue 3">
+      <button class="btn primary big" type="submit">Rejoindre le lab</button>
+      <p class="err" id="join-err"></p>
+    </form>
+  </div>
+</main>
+
+<div id="screen-main" class="layout" hidden>
+  <section class="col-main">
+    <div class="ticket" id="ticket-main"></div>
+    <div class="acts" id="acts"></div>
+
+    <section class="card" id="contain-card">
+      <div class="card-head"><span class="badge">Acte 3</span><h2>Actions de confinement</h2></div>
+      <p class="small muted">Boutons (équivalent aux commandes kubectl). Ordre conseillé : pod → jeton → NetworkPolicy.</p>
+      <div class="row">
+        <button class="btn" data-contain="delete-pod" type="button">1. Supprimer le pod malveillant</button>
+        <button class="btn" data-contain="revoke" type="button">2. Révoquer le jeton de service</button>
+        <button class="btn" data-contain="netpol" type="button">3. Appliquer NetworkPolicy</button>
+      </div>
+      <p id="contain-fb" class="feedback" role="status"></p>
+    </section>
+
+    <section class="card" id="policy-card">
+      <div class="card-head"><span class="badge">Résilience</span><h2>Politique Kyverno</h2></div>
+      <p>Complétez / ajustez la politique, puis validez. Le moteur Kyverno CLI (hors cluster) teste votre YAML contre le pod d'attaque et un pod légitime.</p>
+      <textarea id="policy-editor" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="btn primary" id="btn-policy" type="button">Valider la politique (résilience)</button>
+        <span id="policy-fb" class="feedback"></span>
+      </div>
+      <pre id="policy-out" class="out" hidden></pre>
+    </section>
+
+    <section class="card" id="end-card" hidden>
+      <h2>Incident traité — bravo</h2>
+      <div class="score-grid" id="end-score"></div>
+      <div class="table-wrap"><table class="attack" id="end-attack"></table></div>
+    </section>
+  </section>
+
+  <aside class="col-term">
+    <div class="card term-card">
+      <div class="card-head"><h2>Console d'analyse</h2><button class="btn ghost small" id="btn-term-clear" type="button">Effacer</button></div>
+      <div id="term"></div>
+    </div>
+  </aside>
+</div>
+
+<dialog id="cheat">
+  <form method="dialog">
+    <h2>Aide-mémoire</h2>
+    <table class="cheat" id="cheat-table"></table>
+    <button class="btn primary" value="close">Fermer</button>
+  </form>
+</dialog>
+
+<script src="vendor/xterm.js"></script>
+<script src="vendor/xterm-addon-fit.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

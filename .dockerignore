@@ -1,0 +1,18 @@
+# Contexte de build : on n'envoie que le strict nécessaire.
+# Sans ce fichier, `docker build .` enverrait les 8,1 Go de evidence/ au démon.
+evidence/
+data/
+bin/
+.git/
+.env
+*.zip
+state.json
+*.elf
+*.raw
+
+# Non nécessaires à la compilation
+docs/
+deploy/
+web/vendor/
+simulation/
+tools/

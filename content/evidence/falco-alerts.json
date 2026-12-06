@@ -1,0 +1,76 @@
+[
+  {
+    "output": "Privileged container started (user=root command=sleep 3600 pod=node-exporter-sync ns=finance image=registry.nordik.internal/tools/xmrig-lab:3.2)",
+    "priority": "Warning",
+    "rule": "Privileged Container Launched",
+    "time": "2026-12-06T21:15:45.120000000Z",
+    "output_fields": {
+      "container.id": "a1b2c3d4e5f6",
+      "container.image.repository": "registry.nordik.internal/tools/xmrig-lab",
+      "container.image.tag": "3.2",
+      "k8s.ns.name": "finance",
+      "k8s.pod.name": "node-exporter-sync",
+      "proc.cmdline": "sleep 3600",
+      "user.name": "root"
+    },
+    "source": "syscall",
+    "tags": [
+      "container",
+      "cis",
+      "security",
+      "tcc-ipnet"
+    ]
+  },
+  {
+    "output": "Container with hostPath volume mounted to / (pod=node-exporter-sync ns=finance)",
+    "priority": "Warning",
+    "rule": "Host Path Volume Mounted",
+    "time": "2026-12-06T21:15:45.200000000Z",
+    "output_fields": {
+      "k8s.ns.name": "finance",
+      "k8s.pod.name": "node-exporter-sync",
+      "faas.mount_point": "/host",
+      "faas.host_path": "/"
+    },
+    "source": "k8s_audit",
+    "tags": [
+      "k8s",
+      "host",
+      "tcc-ipnet"
+    ]
+  },
+  {
+    "output": "Sensitive file opened for reading by non-trusted program (file=/host/etc/shadow pod=node-exporter-sync)",
+    "priority": "Critical",
+    "rule": "Read sensitive file untrusted",
+    "time": "2026-12-06T21:16:05.330000000Z",
+    "output_fields": {
+      "fd.name": "/host/etc/shadow",
+      "k8s.ns.name": "finance",
+      "k8s.pod.name": "node-exporter-sync",
+      "proc.name": "cat"
+    },
+    "source": "syscall",
+    "tags": [
+      "filesystem",
+      "mitre_credential_access",
+      "tcc-ipnet"
+    ]
+  },
+  {
+    "output": "Terminal shell in container (user=root shell=bash pod=node-exporter-sync ns=finance)",
+    "priority": "Notice",
+    "rule": "Terminal shell in container",
+    "time": "2026-12-06T21:16:01.010000000Z",
+    "output_fields": {
+      "k8s.ns.name": "finance",
+      "k8s.pod.name": "node-exporter-sync",
+      "proc.name": "bash"
+    },
+    "source": "syscall",
+    "tags": [
+      "shell",
+      "tcc-ipnet"
+    ]
+  }
+]

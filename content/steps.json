@@ -1,0 +1,393 @@
+{
+  "ticket": {
+    "id": "INC-2026-1042",
+    "priorite": "P2 - Élevée",
+    "titre": "De l'attaque à la résilience — poste compta + pivot cloud",
+    "description": "Le poste <code>{{HOTE}}</code> ({{UTILISATEUR}}, {{ENTREPRISE}}) envoie des connexions bizarres. Un dump mémoire a été capturé. Indice formateur : un binaire <code>kubectl.exe</code> tourne encore…",
+    "mission": "Reconstituez l'attaque (Volatility), suivez le pivot Kubernetes, contenez, puis durcissez avec Kyverno."
+  },
+  "actes": [
+    {
+      "id": 1,
+      "titre": "Acte 1 — L'attaque (mémoire)",
+      "duree": "12 min",
+      "etapes": [
+        {
+          "id": "a1-1",
+          "titre": "Processus suspect",
+          "question": "Dans l'arbre des processus, quel enfant suspect <code>{{PARENT}}</code> a-t-il lancé ?",
+          "format": "nom.exe",
+          "placeholder": "ex. nom.exe",
+          "indices": [
+            "Commande : <code>v windows.pstree</code> — repérez le processus <code>cmd.exe</code>.",
+            "Un interpréteur de commandes qui lance un shell PowerShell caché = comportement anormal (script déposé ou macro)."
+          ],
+          "explication": "Chaîne explorer.exe → cmd.exe → powershell.exe : T1059.001. Le PowerShell est lancé en <code>-WindowStyle Hidden</code>.",
+          "attaque": [
+            [
+              "T1566.001",
+              "Spearphishing Attachment"
+            ],
+            [
+              "T1059.001",
+              "PowerShell"
+            ]
+          ]
+        },
+        {
+          "id": "a1-2",
+          "titre": "Charge utile téléchargée",
+          "question": "Après décodage de <code>-EncodedCommand</code>, quel fichier est téléchargé puis exécuté ?",
+          "format": "nom.exe",
+          "placeholder": "ex. nom.exe",
+          "indices": [
+            "<code>v windows.cmdline</code> puis <code>decodeb64</code> (raccourci lab pour Base64/UTF-16LE).",
+            "Le script appelle DownloadFile vers un .exe dans AppData\\Microsoft\\Updater."
+          ],
+          "explication": "Obfuscation Base64 (T1027) + Ingress Tool Transfer (T1105).",
+          "attaque": [
+            [
+              "T1027",
+              "Obfuscated Files"
+            ],
+            [
+              "T1105",
+              "Ingress Tool Transfer"
+            ]
+          ]
+        },
+        {
+          "id": "a1-3",
+          "titre": "Canal C2",
+          "question": "Quelle connexion <code>ESTABLISHED</code> maintient la charge utile ? Format <code>ip:port</code>.",
+          "format": "ip:port",
+          "placeholder": "ex. 1.2.3.4:443",
+          "indices": [
+            "<code>v windows.netscan</code> ou <code>v windows.netscan | …</code> via grep sur le fichier cache : <code>cat vol-cache/windows.netscan.txt | grep -i established</code> — ici : <code>v windows.netscan</code>.",
+            "Cherchez le propriétaire <code>updater.exe</code> et l'adresse Foreign."
+          ],
+          "explication": "C2 sur le réseau isolé Priv0 (11.0.0.0/24) — bloquer le flux sortant puis chasser dans les logs.",
+          "attaque": [
+            [
+              "T1095",
+              "Non-Application Layer Protocol"
+            ],
+            [
+              "T1571",
+              "Non-Standard Port"
+            ]
+          ]
+        },
+        {
+          "id": "a1-4",
+          "titre": "Token Kubernetes en mémoire",
+          "question": "Un <code>kubectl.exe</code> tourne encore. Quel est le <strong>nom du compte de service</strong> visible dans le kubeconfig / les variables d'environnement ?",
+          "format": "nom-du-sa",
+          "placeholder": "ex. mon-sa",
+          "indices": [
+            "<code>v windows.envars</code> et/ou <code>cat memory-artifacts/kubeconfig-fragment.txt</code>.",
+            "Dans le kubeconfig, regardez <code>users.name</code> / le sujet du jeton : namespace finance."
+          ],
+          "explication": "Vol de credentials cloud depuis le poste (T1552 / T1078). Pont vers l'acte 2.",
+          "attaque": [
+            [
+              "T1552",
+              "Unsecured Credentials"
+            ],
+            [
+              "T1078.004",
+              "Cloud Accounts"
+            ],
+            [
+              "T1550.001",
+              "Application Access Token"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "titre": "Acte 2 — Pivot cloud native",
+      "duree": "10 min",
+      "etapes": [
+        {
+          "id": "a2-1",
+          "titre": "Pod malveillant",
+          "question": "Quel pod suspect tourne dans le namespace <code>finance</code> ?",
+          "format": "nom-du-pod",
+          "placeholder": "ex. mon-pod",
+          "indices": [
+            "<code>kubectl get pods -n finance</code> — repérez PRIVILEGED=true.",
+            "Les logs d'audit (<code>grep create k8s-audit.jsonl</code>) montrent aussi le nom."
+          ],
+          "explication": "Déploiement via SA sur-privilégié — Containers matrix : Deploy Container.",
+          "attaque": [
+            [
+              "T1610",
+              "Deploy Container"
+            ],
+            [
+              "T1204",
+              "User Execution"
+            ]
+          ]
+        },
+        {
+          "id": "a2-2",
+          "titre": "Image malveillante",
+          "question": "Quelle est l'image du pod malveillant ?",
+          "format": "registry/.../image:tag",
+          "placeholder": "ex. registry.example/img:1",
+          "indices": [
+            "<code>kubectl describe pod node-exporter-sync -n finance</code> ou <code>kubectl get pods -o wide</code>.",
+            "Falco mentionne aussi le repository dans <code>falco-alerts.json</code>."
+          ],
+          "explication": "Image hors registre approuvé — supply chain / exécution non maîtrisée.",
+          "attaque": [
+            [
+              "T1204.003",
+              "Malicious Image"
+            ],
+            [
+              "T1612",
+              "Container Image Build"
+            ]
+          ]
+        },
+        {
+          "id": "a2-3",
+          "titre": "Alerte Falco",
+          "question": "Quel est le <strong>nom de la règle Falco</strong> qui signale le conteneur privilégié ?",
+          "format": "Nom exact de la règle",
+          "placeholder": "ex. Nom de la règle",
+          "indices": [
+            "<code>cat falco-alerts.json</code> ou <code>jq .[].rule falco-alerts.json</code> (sous-ensemble).",
+            "Cherchez le mot Privileged."
+          ],
+          "explication": "Runtime detection — complément indispensable des contrôles admission.",
+          "attaque": [
+            [
+              "T1611",
+              "Escape to Host"
+            ],
+            [
+              "TA0004",
+              "Privilege Escalation"
+            ]
+          ]
+        },
+        {
+          "id": "a2-4",
+          "titre": "Secret exfiltré",
+          "question": "Quel secret Kubernetes a été lu (exfiltré) par l'attaquant ?",
+          "format": "nom-du-secret",
+          "placeholder": "ex. mon-secret",
+          "indices": [
+            "<code>grep secrets k8s-audit.jsonl</code> (verbe get) ou <code>kubectl logs node-exporter-sync</code>.",
+            "Le secret ressemble à une URI Postgres Nordik."
+          ],
+          "explication": "T1552.007 / Credentials from Container — secret métier exposé via RBAC trop large.",
+          "attaque": [
+            [
+              "T1552.007",
+              "Container API"
+            ],
+            [
+              "T1530",
+              "Cloud Storage Object Discovery"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "titre": "Acte 3 — Réponse → Résilience",
+      "duree": "12 min",
+      "etapes": [
+        {
+          "id": "a3-1",
+          "titre": "Révoquer le jeton",
+          "question": "Révoquez le jeton du compte de service compromis.",
+          "format": "action terminal",
+          "auto": true,
+          "placeholder": "action validée automatiquement",
+          "indices": [
+            "<code>kubectl delete secret compta-backup-token-lab -n finance</code>",
+            "Après coup, un <code>kubectl get pods</code> doit renvoyer Unauthorized."
+          ],
+          "explication": "Contenir l'identité volée — première action IR cloud.",
+          "attaque": [
+            [
+              "M1026",
+              "Privileged Account Management"
+            ]
+          ]
+        },
+        {
+          "id": "a3-2",
+          "titre": "Supprimer le pod",
+          "question": "Supprimez le pod malveillant <code>node-exporter-sync</code>.",
+          "format": "action terminal",
+          "auto": true,
+          "placeholder": "action validée automatiquement",
+          "indices": [
+            "Ordre conseillé : <strong>d'abord</strong> supprimer le pod, <strong>ensuite</strong> révoquer le jeton — ou utilisez le bouton « Actions de confinement ».",
+            "<code>kubectl delete pod node-exporter-sync -n finance</code>"
+          ],
+          "explication": "Éradication de la charge utile.",
+          "attaque": [
+            [
+              "M1038",
+              "Execution Prevention"
+            ]
+          ]
+        },
+        {
+          "id": "a3-3",
+          "titre": "NetworkPolicy",
+          "question": "Isolez le pod (ou le label app=node-exporter-sync) avec une NetworkPolicy deny-egress.",
+          "format": "action terminal",
+          "auto": true,
+          "placeholder": "kubectl apply -f netpol.yaml",
+          "indices": [
+            "Créez un fichier : <code>cat &gt; netpol.yaml &lt;&lt;'EOF'</code> puis collez une NetworkPolicy, <code>EOF</code>, puis <code>kubectl apply -f netpol.yaml</code>.",
+            "Un modèle minimal suffit : deny all egress sur le podSelector app=node-exporter-sync."
+          ],
+          "explication": "Réduction du rayon d'action réseau (tactique Défense).",
+          "attaque": [
+            [
+              "M1037",
+              "Filter Network Traffic"
+            ]
+          ]
+        },
+        {
+          "id": "a3-4",
+          "titre": "Politique Kyverno",
+          "question": "Complétez la politique Kyverno (éditeur) pour bloquer privileged, hostPath et images hors registres approuvés, puis validez.",
+          "format": "points de résilience",
+          "auto": true,
+          "placeholder": "bouton Valider la politique",
+          "indices": [
+            "Partir du modèle prérempli : deny-privileged + deny-hostpath + allowed-registries.",
+            "Le score maximal (200) exige que l'attaque échoue et qu'un pod légitime passe."
+          ],
+          "explication": "Admission control = résilience : l'attaque rejouée est bloquée.",
+          "attaque": [
+            [
+              "M1032",
+              "Multi-factor Authentication"
+            ],
+            [
+              "M1026",
+              "Privileged Account Management"
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "modeleNetpol": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: deny-exfil-node-exporter\n  namespace: finance\nspec:\n  podSelector:\n    matchLabels:\n      app: node-exporter-sync\n  policyTypes: [\"Egress\"]\n  egress: []\n",
+  "resumeAttaque": [
+    [
+      "T1566.001",
+      "Spearphishing Attachment",
+      "Accès initial",
+      "Document macro"
+    ],
+    [
+      "T1059.001",
+      "PowerShell",
+      "Exécution",
+      "EncodedCommand"
+    ],
+    [
+      "T1105",
+      "Ingress Tool Transfer",
+      "C2",
+      "updater.exe"
+    ],
+    [
+      "T1095",
+      "Non-Application Layer Protocol",
+      "C2",
+      "TCP 8443"
+    ],
+    [
+      "T1552 / T1550.001",
+      "Credentials / Access Token",
+      "Credential Access",
+      "Token SA en mémoire"
+    ],
+    [
+      "T1610",
+      "Deploy Container",
+      "Exécution (Containers)",
+      "Pod privilégié"
+    ],
+    [
+      "T1611",
+      "Escape to Host",
+      "Privilege Escalation",
+      "hostPath /"
+    ],
+    [
+      "T1552.007",
+      "Container API",
+      "Credential Access",
+      "Secret Postgres"
+    ]
+  ],
+  "aideMemoire": [
+    [
+      "v windows.pstree",
+      "Arbre des processus (qui a lancé qui)"
+    ],
+    [
+      "v windows.cmdline",
+      "Lignes de commande (EncodedCommand)"
+    ],
+    [
+      "v windows.netscan",
+      "Connexions réseau en mémoire"
+    ],
+    [
+      "v windows.envars",
+      "Variables d'environnement (KUBECONFIG, etc.)"
+    ],
+    [
+      "decodeb64",
+      "Décode la cmdline PowerShell du lab (Base64/UTF-16LE)"
+    ],
+    [
+      "cat falco-alerts.json",
+      "Alertes Falco"
+    ],
+    [
+      "grep create k8s-audit.jsonl",
+      "Événements d'audit Kubernetes"
+    ],
+    [
+      "kubectl get pods -n finance",
+      "Pods du namespace finance (simulé)"
+    ],
+    [
+      "kubectl describe pod <nom> -n finance",
+      "Détail d'un pod"
+    ],
+    [
+      "kubectl delete pod <nom> -n finance",
+      "Confinement : supprimer le pod"
+    ],
+    [
+      "kubectl delete secret compta-backup-token-lab -n finance",
+      "Révoquer le jeton de service"
+    ],
+    [
+      "cat > netpol.yaml <<'EOF'",
+      "Créer une NetworkPolicy puis kubectl apply -f netpol.yaml"
+    ]
+  ]
+}

@@ -1,0 +1,123 @@
+{
+  "_commentaire": "FORMATEUR — ne pas servir aux étudiants. Valeurs alignées sur les VM KVM locales (réseau Priv0). Après reconstruction du dump, relancer python3 tools/hash_flags.py.",
+  "sel": "tcc-ipnet-2026-CHANGEZ-MOI",
+  "parametres": {
+    "titre": "Nordik Logistics : de l'attaque à la résilience",
+    "projet": "tcc-ipnet",
+    "dureeMinutes": 40,
+    "pointsParEtape": 100,
+    "coutsIndices": [
+      15,
+      25
+    ],
+    "tentativesGratuites": 2,
+    "penaliteMauvaiseReponse": 5,
+    "pointsMinimumParEtape": 20,
+    "pointsContenant": 50,
+    "pointsResilienceMax": 200,
+    "bonusTempsMax": 50
+  },
+  "iocs": {
+    "_commentaire": "Aligné sur ratz (11.0.0.231) et mdfk-zeus (11.0.0.180) sur Priv0",
+    "ENTREPRISE": "Nordik Logistics",
+    "HOTE": "ratz",
+    "UTILISATEUR": "ratz",
+    "BUILD": "19041",
+    "DOCUMENT": "Facture_Octobre_2026.docm",
+    "PARENT": "cmd.exe",
+    "PROCESSUS_SUSPECT": "powershell.exe",
+    "PAYLOAD": "updater.exe",
+    "VICTIM_IP": "11.0.0.231",
+    "C2_IP": "11.0.0.180",
+    "C2_PORT": "8443",
+    "K8S_API": "https://11.0.0.240:6443",
+    "K8S_TOKEN_PREFIX": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxhYi1ub3JkaWsifQ",
+    "K8S_SA": "compta-backup",
+    "K8S_NS": "finance",
+    "MAL_POD": "node-exporter-sync",
+    "MAL_IMAGE": "registry.nordik.internal/tools/xmrig-lab:3.2",
+    "MAL_SECRET": "nordik-postgres-uri",
+    "FALCO_RULE": "Privileged Container Launched",
+    "RUN_VALUE": "OfficeSyncHelper"
+  },
+  "etapes": {
+    "a1-1": {
+      "acte": 1,
+      "reponses": [
+        "powershell.exe",
+        "powershell"
+      ]
+    },
+    "a1-2": {
+      "acte": 1,
+      "reponses": [
+        "updater.exe"
+      ]
+    },
+    "a1-3": {
+      "acte": 1,
+      "reponses": [
+        "11.0.0.180:8443"
+      ]
+    },
+    "a1-4": {
+      "acte": 1,
+      "reponses": [
+        "compta-backup"
+      ]
+    },
+    "a2-1": {
+      "acte": 2,
+      "reponses": [
+        "node-exporter-sync"
+      ]
+    },
+    "a2-2": {
+      "acte": 2,
+      "reponses": [
+        "registry.nordik.internal/tools/xmrig-lab:3.2",
+        "xmrig-lab:3.2"
+      ]
+    },
+    "a2-3": {
+      "acte": 2,
+      "reponses": [
+        "Privileged Container Launched"
+      ]
+    },
+    "a2-4": {
+      "acte": 2,
+      "reponses": [
+        "nordik-postgres-uri"
+      ]
+    },
+    "a3-1": {
+      "acte": 3,
+      "reponses": [
+        "TOKEN_REVOKED"
+      ],
+      "auto": true
+    },
+    "a3-2": {
+      "acte": 3,
+      "reponses": [
+        "POD_DELETED"
+      ],
+      "auto": true
+    },
+    "a3-3": {
+      "acte": 3,
+      "reponses": [
+        "NETPOL_APPLIED"
+      ],
+      "auto": true
+    },
+    "a3-4": {
+      "acte": 3,
+      "reponses": [
+        "POLICY_SCORE"
+      ],
+      "auto": true
+    }
+  }
+}

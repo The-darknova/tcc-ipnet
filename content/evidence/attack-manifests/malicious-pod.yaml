@@ -1,0 +1,27 @@
+# Manifeste d'attaque (rejeu) — pod privilégié type cryptominer factice
+apiVersion: v1
+kind: Pod
+metadata:
+  name: node-exporter-sync
+  namespace: finance
+  labels:
+    app: node-exporter-sync
+spec:
+  serviceAccountName: compta-backup
+  containers:
+    - name: sync
+      image: registry.nordik.internal/tools/xmrig-lab:3.2
+      securityContext:
+        privileged: true
+        allowPrivilegeEscalation: true
+        runAsUser: 0
+      volumeMounts:
+        - name: host-root
+          mountPath: /host
+      command: ["sleep", "3600"]
+  volumes:
+    - name: host-root
+      hostPath:
+        path: /
+        type: Directory
+  restartPolicy: Never
