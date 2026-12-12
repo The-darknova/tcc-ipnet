@@ -1,5 +1,14 @@
 # Scénario — Nordik Logistics : de l'attaque à la résilience
 
+> **MasterClass Cybersécurité « De l'attaque à la résilience »**  
+> **Organisation :** Tech Campus Clubs (TCC) IPNET · **Date :** samedi 19 décembre 2026  
+> **Lieu :** Hôtel Mirambeau, Lomé · **Séquence 2 — Blue Team**
+>
+> **Public :** mixte, environ 60 personnes (étudiants, professionnels IT, décideurs).  
+> **Deux formats de livraison :**
+> - **démonstration Blue Team commentée en direct + Q&R** — le formateur déroule les trois actes, sans prérequis technique pour le public ;
+> - **lab guidé de 40 minutes** — les équipes suivent le parcours noté décrit ci-dessous.
+
 Lab **tcc-ipnet** pour étudiants débutants en cybersécurité (SOC / DFIR / cloud native).
 
 **Durée cible :** 40 min (fenêtre 30–45) · **Équipes :** jusqu'à 20 · **Instance :** unique partagée  
@@ -50,6 +59,34 @@ Le pare-feu NDR a remonté des connexions sortantes inhabituelles depuis le post
 | Pod / image | `node-exporter-sync` / `registry.nordik.internal/tools/xmrig-lab:3.2` | Alignés sur audit/Falco fournis |
 | Secret | `nordik-postgres-uri` | Idem |
 | Règle Falco | `Privileged Container Launched` | Idem |
+
+### Fil conducteur : l'IA en cybersécurité
+
+Le thème transversal de la MasterClass est l'IA. Ce scénario permet de le
+toucher du doigt des deux côtés, sans rien ajouter au parcours noté.
+
+**Côté offensif.** Le leurre de phishing (la fausse facture) et la commande
+PowerShell en `-EncodedCommand` sont exactement ce qu'un attaquant produit
+aujourd'hui en quelques secondes avec une IA générative : un e-mail
+convaincant, sans faute, adapté à la cible, et un script obfusqué puis
+ré-obfusqué à volonté pour échapper aux signatures.
+
+**Côté défensif (SOC).** Pendant l'investigation, une IA peut assister
+l'analyste :
+
+- **trier** les alertes et résumer un ticket ;
+- **décoder** et expliquer une charge utile obfusquée ;
+- **rédiger** des requêtes `jq` sur le journal d'audit ou les alertes Falco ;
+- **corréler** des signaux issus de sources différentes (mémoire, réseau, cluster).
+
+Elle a aussi des limites réelles : **hallucinations** sur les IOC (adresse,
+nom de fichier ou technique ATT&CK inventés), **faux positifs**, et
+**confidentialité des logs** (ne pas coller des journaux sensibles dans un
+service externe). La **vérification par l'analyste humain reste obligatoire** :
+tout IOC proposé par une IA se confirme dans les preuves avant d'être retenu.
+
+**Ouverture.** Cette double lecture prépare le **Talk Panel** de la MasterClass :
+*« L'IA, arme de l'attaquant ou bouclier du défenseur ? »*
 
 ---
 

@@ -2,6 +2,16 @@
 
 **Nordik Logistics : de l'attaque à la résilience**
 
+> **MasterClass Cybersécurité « De l'attaque à la résilience »**  
+> Tech Campus Clubs (TCC) IPNET · Samedi 19 décembre 2026 · Hôtel Mirambeau, Lomé  
+> **Séquence 2 — Blue Team**
+>
+> Ce scénario peut être livré de deux façons, selon le public (60 étudiants,
+> professionnels IT et décideurs) :
+>
+> - **démonstration Blue Team commentée en direct + Q&R** ;
+> - **lab guidé de 40 minutes**, en équipes.
+
 Lab SOC autonome : investigation mémoire (Volatility) → pivot Kubernetes simulé →
 confinement → politique Kyverno. Le même scénario se rejoue à volonté, et chaque
 équipe travaille dans un état isolé.
@@ -41,6 +51,11 @@ indices à 15 puis 25, deux essais gratuits puis −5 par erreur, plancher à 20
 Le confinement rapporte 50 pts par action, la résilience jusqu'à 200. Score
 maximal **1350** avec le vrai CLI Kyverno (1330 si le CLI est absent et que le
 score devient heuristique).
+
+- **Fil conducteur : l'IA en cybersécurité.** Le scénario illustre les deux
+  faces du thème de la MasterClass : l'IA côté attaquant (leurre de phishing,
+  script obfusqué) et l'IA comme assistante de l'analyste SOC, toujours sous
+  vérification humaine. Détail dans `docs/scenario.md`.
 
 Pour le déroulé détaillé, les réponses et le débrief, voir
 `docs/scenario.md` et `docs/answer-key.md`.
