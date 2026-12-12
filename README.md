@@ -293,3 +293,12 @@ Kit conçu par **[@The-darknova](https://github.com/The-darknova)**.
 Les IOC livrés (`11.0.0.231`, `11.0.0.180`, `compta-backup`, …) correspondent au
 dump fourni et à l'environnement KVM local ; pour un autre dump, réalignez
 `content/flags.json` puis relancez `tools/hash_flags.py`.
+
+---
+
+## Licence
+
+Ce dépôt est publié sous **licence MIT** (voir [`LICENSE`](LICENSE)). Étudiants
+et participants peuvent librement l'utiliser, le modifier, l'adapter et le
+partager, y compris pour leurs propres scénarios, à condition de conserver la
+mention de copyright et le texte de la licence.
