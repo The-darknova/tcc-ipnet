@@ -13,6 +13,5 @@ state.json
 # Non nécessaires à la compilation
 docs/
 deploy/
-web/vendor/
 simulation/
 tools/
