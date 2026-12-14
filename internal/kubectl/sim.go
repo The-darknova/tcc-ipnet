@@ -230,8 +230,11 @@ func cmdDelete(eq *state.Equipe, args []string) (string, string, error) {
 			return "", "", fmt.Errorf("Error from server (NotFound): pods %q not found", nom)
 		}
 		eq.Cluster.Pods = conserves
-		eq.Confinement.PodSupprime = true
-		return fmt.Sprintf("pod %q deleted\n", nom), "POD_DELETED", nil
+		if nom == "node-exporter-sync" {
+			eq.Confinement.PodSupprime = true
+			return fmt.Sprintf("pod %q deleted\n", nom), "POD_DELETED", nil
+		}
+		return fmt.Sprintf("pod %q deleted (attention : pod légitime, pas la cible malveillante)\n", nom), "", nil
 	case "secret", "secrets":
 		trouve := false
 		conserves := eq.Cluster.Secrets[:0]
@@ -263,7 +266,7 @@ func cmdApply(eq *state.Equipe, args []string) (string, string, error) {
 	if !strings.Contains(joint, "-f") {
 		return "", "", fmt.Errorf("usage : kubectl apply -f <fichier|->")
 	}
-	yaml := eq.PolitiqueYaml
+	yaml := eq.NetpolYaml
 	if !strings.Contains(yaml, "kind: NetworkPolicy") {
 		// accepte aussi une netpol minimale injectée
 		if !strings.Contains(strings.ToLower(yaml), "networkpolicy") {
@@ -271,9 +274,18 @@ func cmdApply(eq *state.Equipe, args []string) (string, string, error) {
 		}
 	}
 	nom := "deny-exfil-node-exporter"
-	eq.Cluster.PolitiquesReseau = append(eq.Cluster.PolitiquesReseau, map[string]any{
-		"name": nom, "ns": "finance", "selector": "app=node-exporter-sync",
-	})
+	existe := false
+	for _, np := range eq.Cluster.PolitiquesReseau {
+		if np["name"] == nom && np["ns"] == "finance" {
+			existe = true
+			break
+		}
+	}
+	if !existe {
+		eq.Cluster.PolitiquesReseau = append(eq.Cluster.PolitiquesReseau, map[string]any{
+			"name": nom, "ns": "finance", "selector": "app=node-exporter-sync",
+		})
+	}
 	eq.Confinement.NetpolAppliquee = true
 	return fmt.Sprintf("networkpolicy.networking.k8s.io/%s created\n", nom), "NETPOL_APPLIED", nil
 }

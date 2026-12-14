@@ -1,9 +1,10 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
-	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,28 +20,201 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const (
+	maxCorpsJSONBytes = 256 * 1024
+	maxWSMessageBytes = 64 * 1024
+)
+
+// ContenuSteps reflète la structure complète de content/steps.json côté serveur.
+type ContenuSteps struct {
+	Ticket        TicketDef  `json:"ticket"`
+	Actes         []ActeDef  `json:"actes"`
+	ModeleNetpol  string     `json:"modeleNetpol,omitempty"`
+	ResumeAttaque [][]string `json:"resumeAttaque,omitempty"`
+	AideMemoire   [][]string `json:"aideMemoire,omitempty"`
+}
+
+type TicketDef struct {
+	ID          string `json:"id"`
+	Priorite    string `json:"priorite"`
+	Titre       string `json:"titre"`
+	Description string `json:"description"`
+	Mission     string `json:"mission"`
+}
+
+type ActeDef struct {
+	ID     int        `json:"id"`
+	Titre  string     `json:"titre"`
+	Duree  string     `json:"duree"`
+	Etapes []EtapeDef `json:"etapes"`
+}
+
+type EtapeDef struct {
+	ID          string     `json:"id"`
+	Titre       string     `json:"titre"`
+	Question    string     `json:"question"`
+	Format      string     `json:"format"`
+	Auto        bool       `json:"auto,omitempty"`
+	Placeholder string     `json:"placeholder"`
+	Indices     []string   `json:"indices,omitempty"`
+	Explication string     `json:"explication,omitempty"`
+	Attaque     [][]string `json:"attaque,omitempty"`
+}
+
+type contenuPublic struct {
+	Ticket      TicketDef    `json:"ticket"`
+	Actes       []actePublic `json:"actes"`
+	AideMemoire [][]string   `json:"aideMemoire,omitempty"`
+}
+
+type actePublic struct {
+	ID     int           `json:"id"`
+	Titre  string        `json:"titre"`
+	Duree  string        `json:"duree"`
+	Etapes []etapePublic `json:"etapes"`
+}
+
+type etapePublic struct {
+	ID          string `json:"id"`
+	Titre       string `json:"titre"`
+	Question    string `json:"question"`
+	Format      string `json:"format"`
+	Auto        bool   `json:"auto,omitempty"`
+	Placeholder string `json:"placeholder"`
+	NbIndices   int    `json:"nbIndices"`
+}
+
+type reponseEquipe struct {
+	*state.Equipe
+	IndicesDevoiles map[string][]string   `json:"indicesDevoiles"`
+	Explications    map[string]string     `json:"explications"`
+	Attaques        map[string][][]string `json:"attaques,omitempty"`
+	ResumeAttaque   [][]string            `json:"resumeAttaque,omitempty"`
+}
+
 // Serveur regroupe les dépendances HTTP de l'application.
 type Serveur struct {
 	Cfg             config.Config
 	Depot           *state.Depot
 	Moteur          *scoring.Moteur
 	Vol             *volcache.Cache
-	EtapesRaw       json.RawMessage
+	Etapes          ContenuSteps
+	EtapesPublique  contenuPublic
 	ModelePolitique string
 	upgrader        websocket.Upgrader
 }
 
 func Nouveau(cfg config.Config, depot *state.Depot, moteur *scoring.Moteur, vol *volcache.Cache) (*Serveur, error) {
-	etapes, err := os.ReadFile(filepath.Join(cfg.ContentDir, "steps.json"))
+	etapesRaw, err := os.ReadFile(filepath.Join(cfg.ContentDir, "steps.json"))
 	if err != nil {
+		return nil, err
+	}
+	var etapes ContenuSteps
+	if err := json.Unmarshal(etapesRaw, &etapes); err != nil {
 		return nil, err
 	}
 	modele, _ := os.ReadFile(filepath.Join(cfg.ContentDir, "policies", "template-kyverno.yaml"))
 	return &Serveur{
 		Cfg: cfg, Depot: depot, Moteur: moteur, Vol: vol,
-		EtapesRaw: etapes, ModelePolitique: string(modele),
-		upgrader: websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }},
+		Etapes:          etapes,
+		EtapesPublique:  construireContenuPublic(etapes),
+		ModelePolitique: string(modele),
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool {
+				orig := r.Header.Get("Origin")
+				if orig == "" {
+					return true
+				}
+				u, err := url.Parse(orig)
+				if err != nil {
+					return false
+				}
+				return strings.EqualFold(u.Host, r.Host)
+			},
+		},
 	}, nil
+}
+
+func construireContenuPublic(src ContenuSteps) contenuPublic {
+	actes := make([]actePublic, 0, len(src.Actes))
+	for _, a := range src.Actes {
+		etapes := make([]etapePublic, 0, len(a.Etapes))
+		for _, s := range a.Etapes {
+			etapes = append(etapes, etapePublic{
+				ID:          s.ID,
+				Titre:       s.Titre,
+				Question:    s.Question,
+				Format:      s.Format,
+				Auto:        s.Auto,
+				Placeholder: s.Placeholder,
+				NbIndices:   len(s.Indices),
+			})
+		}
+		actes = append(actes, actePublic{
+			ID:     a.ID,
+			Titre:  a.Titre,
+			Duree:  a.Duree,
+			Etapes: etapes,
+		})
+	}
+	return contenuPublic{
+		Ticket:      src.Ticket,
+		Actes:       actes,
+		AideMemoire: src.AideMemoire,
+	}
+}
+
+func (s *Serveur) vueEquipe(eq *state.Equipe) *reponseEquipe {
+	if eq == nil {
+		return nil
+	}
+	indices := map[string][]string{}
+	explications := map[string]string{}
+	attaques := map[string][][]string{}
+	toutFini := len(s.Etapes.Actes) > 0
+
+	for _, acte := range s.Etapes.Actes {
+		for _, etape := range acte.Etapes {
+			st := eq.Etapes[etape.ID]
+			if st.Indices > 0 && len(etape.Indices) > 0 {
+				n := min(st.Indices, len(etape.Indices))
+				indices[etape.ID] = etape.Indices[:n]
+			}
+			if st.Statut == state.StatutResolue {
+				if etape.Explication != "" {
+					explications[etape.ID] = etape.Explication
+				}
+				if len(etape.Attaque) > 0 {
+					attaques[etape.ID] = etape.Attaque
+				}
+			}
+			if st.Statut != state.StatutResolue && st.Statut != state.StatutPassee {
+				toutFini = false
+			}
+		}
+	}
+
+	rep := &reponseEquipe{
+		Equipe:          eq,
+		IndicesDevoiles: indices,
+		Explications:    explications,
+		Attaques:        attaques,
+	}
+	if toutFini {
+		rep.ResumeAttaque = s.Etapes.ResumeAttaque
+	}
+	return rep
+}
+
+func (s *Serveur) nbIndicesEtape(id string) int {
+	for _, acte := range s.Etapes.Actes {
+		for _, etape := range acte.Etapes {
+			if etape.ID == id {
+				return len(etape.Indices)
+			}
+		}
+	}
+	return 0
 }
 
 // Gestionnaire construit le routeur HTTP complet (API, WebSocket, fichiers statiques).
@@ -101,17 +275,41 @@ func (s *Serveur) json(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func (s *Serveur) exigerMethode(w http.ResponseWriter, r *http.Request, methodes ...string) bool {
+	for _, m := range methodes {
+		if r.Method == m {
+			return true
+		}
+	}
+	w.Header().Set("Allow", strings.Join(methodes, ", "))
+	s.json(w, http.StatusMethodNotAllowed, map[string]string{"error": "méthode non autorisée"})
+	return false
+}
+
+func (s *Serveur) lireJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxCorpsJSONBytes)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		s.json(w, http.StatusBadRequest, map[string]string{"error": "JSON invalide"})
+		return false
+	}
+	return true
+}
+
 func (s *Serveur) gererSante(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodGet) {
+		return
+	}
 	s.json(w, 200, map[string]any{"ok": true, "projet": "tcc-ipnet"})
 }
 
 func (s *Serveur) gererConfig(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodGet) {
+		return
+	}
 	pub := s.Moteur.ConfigPublique()
 	pub["basePath"] = s.Cfg.BasePath
 	pub["modelePolitique"] = s.ModelePolitique
-	var etapes any
-	_ = json.Unmarshal(s.EtapesRaw, &etapes)
-	pub["contenu"] = etapes
+	pub["contenu"] = s.EtapesPublique
 	s.json(w, 200, pub)
 }
 
@@ -121,13 +319,11 @@ type requeteInscription struct {
 }
 
 func (s *Serveur) gererInscription(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "méthode POST requise", http.StatusMethodNotAllowed)
+	if !s.exigerMethode(w, r, http.MethodPost) {
 		return
 	}
 	var req requeteInscription
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.json(w, 400, map[string]string{"error": "JSON invalide"})
+	if !s.lireJSON(w, r, &req) {
 		return
 	}
 	req.Nom = strings.TrimSpace(req.Nom)
@@ -144,17 +340,20 @@ func (s *Serveur) gererInscription(w http.ResponseWriter, r *http.Request) {
 		s.json(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.json(w, 200, e)
+	s.json(w, 200, s.vueEquipe(e))
 }
 
 func (s *Serveur) gererEquipe(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodGet) {
+		return
+	}
 	code := r.URL.Query().Get("code")
 	e, err := s.Depot.Obtenir(code)
 	if err != nil {
 		s.json(w, 404, map[string]string{"error": err.Error()})
 		return
 	}
-	s.json(w, 200, e)
+	s.json(w, 200, s.vueEquipe(e))
 }
 
 type requeteReponse struct {
@@ -164,9 +363,19 @@ type requeteReponse struct {
 }
 
 func (s *Serveur) gererReponse(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodPost) {
+		return
+	}
 	var req requeteReponse
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.json(w, 400, map[string]string{"error": "JSON invalide"})
+	if !s.lireJSON(w, r, &req) {
+		return
+	}
+	if !s.Moteur.EtapeExiste(req.Etape) {
+		s.json(w, 400, map[string]string{"error": "étape inconnue"})
+		return
+	}
+	if s.Moteur.Bareme.Etapes[req.Etape].Auto {
+		s.json(w, 400, map[string]string{"error": "étape à validation automatique"})
 		return
 	}
 	ok := s.Moteur.Verifier(req.Etape, req.Reponse)
@@ -189,7 +398,7 @@ func (s *Serveur) gererReponse(w http.ResponseWriter, r *http.Request) {
 		s.json(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.json(w, 200, map[string]any{"ok": ok, "equipe": e})
+	s.json(w, 200, map[string]any{"ok": ok, "equipe": s.vueEquipe(e)})
 }
 
 type requeteIndice struct {
@@ -198,10 +407,23 @@ type requeteIndice struct {
 }
 
 func (s *Serveur) gererIndice(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodPost) {
+		return
+	}
 	var req requeteIndice
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !s.lireJSON(w, r, &req) {
+		return
+	}
+	if !s.Moteur.EtapeExiste(req.Etape) {
+		s.json(w, 400, map[string]string{"error": "étape inconnue"})
+		return
+	}
+	maxIndices := s.nbIndicesEtape(req.Etape)
 	e, err := s.Depot.MettreAJour(req.Code, func(eq *state.Equipe) error {
 		st := eq.Etapes[req.Etape]
+		if st.Statut == state.StatutResolue || st.Indices >= maxIndices {
+			return nil
+		}
 		st.Indices++
 		eq.Etapes[req.Etape] = st
 		return nil
@@ -210,7 +432,7 @@ func (s *Serveur) gererIndice(w http.ResponseWriter, r *http.Request) {
 		s.json(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.json(w, 200, e)
+	s.json(w, 200, s.vueEquipe(e))
 }
 
 type requeteConfinement struct {
@@ -220,8 +442,13 @@ type requeteConfinement struct {
 }
 
 func (s *Serveur) gererConfinement(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodPost) {
+		return
+	}
 	var req requeteConfinement
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !s.lireJSON(w, r, &req) {
+		return
+	}
 	auto := ""
 	e, err := s.Depot.MettreAJour(req.Code, func(eq *state.Equipe) error {
 		switch req.Action {
@@ -250,23 +477,33 @@ func (s *Serveur) gererConfinement(w http.ResponseWriter, r *http.Request) {
 			eq.Confinement.PodSupprime = true
 			auto = "POD_DELETED"
 		case "netpol":
-			eq.Cluster.PolitiquesReseau = append(eq.Cluster.PolitiquesReseau, map[string]any{
-				"name": "deny-exfil-node-exporter", "ns": "finance", "selector": "app=node-exporter-sync",
-			})
+			existe := false
+			for _, np := range eq.Cluster.PolitiquesReseau {
+				if np["name"] == "deny-exfil-node-exporter" && np["ns"] == "finance" {
+					existe = true
+					break
+				}
+			}
+			if !existe {
+				eq.Cluster.PolitiquesReseau = append(eq.Cluster.PolitiquesReseau, map[string]any{
+					"name": "deny-exfil-node-exporter", "ns": "finance", "selector": "app=node-exporter-sync",
+				})
+			}
 			eq.Confinement.NetpolAppliquee = true
 			auto = "NETPOL_APPLIED"
 		default:
 			return errInvalide("action inconnue")
 		}
-		// marque l'étape automatique correspondante
+		// marque l'étape automatique correspondante et met à jour l'horodatage de fin
 		s.marquerAuto(eq, auto)
+		s.mettreAJourFin(eq)
 		return nil
 	})
 	if err != nil {
 		s.json(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.json(w, 200, map[string]any{"ok": true, "auto": auto, "equipe": e})
+	s.json(w, 200, map[string]any{"ok": true, "auto": auto, "equipe": s.vueEquipe(e)})
 }
 
 type erreurValidation string
@@ -283,17 +520,33 @@ func (s *Serveur) marquerAuto(eq *state.Equipe, drapeau string) {
 		return
 	}
 	st := eq.Etapes[id]
+	if drapeau == "POLICY_SCORE" {
+		if eq.Resilience <= 0 {
+			st.Points = 0
+			eq.Etapes[id] = st
+			return
+		}
+		st.Statut = state.StatutResolue
+		st.Points = eq.Resilience
+		if st.ResolueLe == 0 {
+			st.ResolueLe = time.Now().UnixMilli()
+		}
+		eq.Etapes[id] = st
+		return
+	}
 	if st.Statut == state.StatutResolue {
 		return
 	}
-	pts := s.Moteur.Bareme.Parametres.PointsContenant
-	if drapeau == "POLICY_SCORE" {
-		pts = eq.Resilience
-	}
 	st.Statut = state.StatutResolue
-	st.Points = pts
+	st.Points = s.Moteur.Bareme.Parametres.PointsContenant
 	st.ResolueLe = time.Now().UnixMilli()
 	eq.Etapes[id] = st
+}
+
+func (s *Serveur) mettreAJourFin(eq *state.Equipe) {
+	if eq.FinLe == 0 && eq.Confinement.JetonRevoque && eq.Confinement.PodSupprime && eq.Confinement.NetpolAppliquee && eq.Resilience > 0 {
+		eq.FinLe = time.Now().UnixMilli()
+	}
 }
 
 type requetePolitique struct {
@@ -302,38 +555,44 @@ type requetePolitique struct {
 }
 
 func (s *Serveur) gererPolitique(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodPost) {
+		return
+	}
 	var req requetePolitique
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !s.lireJSON(w, r, &req) {
+		return
+	}
+	if _, err := s.Depot.Obtenir(req.Code); err != nil {
+		s.json(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
 	res := kyverno.Evaluer(s.Cfg.KyvernoBin, s.Cfg.ContentDir, req.YAML)
 	e, err := s.Depot.MettreAJour(req.Code, func(eq *state.Equipe) error {
 		eq.PolitiqueYaml = req.YAML
 		eq.Resilience = res.Points
 		eq.DetailResilience = res.Bloques
 		s.marquerAuto(eq, "POLICY_SCORE")
-		// fin dès que le confinement est complet et la politique en place
-		if eq.Confinement.JetonRevoque && eq.Confinement.PodSupprime && eq.Confinement.NetpolAppliquee && eq.Resilience > 0 {
-			eq.FinLe = time.Now().UnixMilli()
-		}
+		s.mettreAJourFin(eq)
 		return nil
 	})
 	if err != nil {
 		s.json(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	s.json(w, 200, map[string]any{"resultat": res, "equipe": e})
+	s.json(w, 200, map[string]any{"resultat": res, "equipe": s.vueEquipe(e)})
 }
 
 func (s *Serveur) gererClassement(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodGet) {
+		return
+	}
 	s.json(w, 200, s.Depot.Classement())
 }
 
 func (s *Serveur) administrateur(suivant http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jeton := r.Header.Get("X-Admin-Token")
-		if jeton == "" {
-			jeton = r.URL.Query().Get("token")
-		}
-		if jeton != s.Cfg.AdminToken {
+		if s.Cfg.AdminToken == "" || subtle.ConstantTimeCompare([]byte(jeton), []byte(s.Cfg.AdminToken)) != 1 {
 			http.Error(w, "interdit", http.StatusForbidden)
 			return
 		}
@@ -342,19 +601,24 @@ func (s *Serveur) administrateur(suivant http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Serveur) gererAdminCodes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		http.Error(w, "méthode non autorisée", http.StatusMethodNotAllowed)
+	if !s.exigerMethode(w, r, http.MethodGet, http.MethodPost) {
 		return
 	}
 	s.json(w, 200, map[string]any{"code": s.Depot.Code()})
 }
 
 func (s *Serveur) gererAdminReinit(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodPost) {
+		return
+	}
 	s.Depot.ReinitialiserTout()
 	s.json(w, 200, map[string]any{"ok": true, "code": s.Depot.Code()})
 }
 
 func (s *Serveur) gererAdminRejeu(w http.ResponseWriter, r *http.Request) {
+	if !s.exigerMethode(w, r, http.MethodPost) {
+		return
+	}
 	// Rejeu : pour chaque équipe, évalue sa politique contre le manifeste d'attaque
 	tableau := []map[string]any{}
 	for _, ligne := range s.Depot.Classement() {
@@ -383,6 +647,7 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	conn.SetReadLimit(maxWSMessageBytes)
 	sh := terminal.NouveauShell(code, s.Cfg.ContentDir, s.Vol, s.Depot)
 	_ = conn.WriteMessage(websocket.TextMessage, []byte(sh.Banniere()+sh.Invite()))
 
@@ -397,9 +662,20 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 		ligne := strings.TrimRight(string(msg), "\r\n")
 		if heredoc {
 			if ligne == "EOF" {
-				sh.EcrireFichier(heredocName, heredocBuf)
 				heredoc = false
+				errWrite := sh.EcrireFichier(heredocName, heredocBuf)
+				heredocBuf = ""
+				if errWrite != nil {
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(errWrite.Error()+"\n"+sh.Invite()))
+					continue
+				}
 				_ = conn.WriteMessage(websocket.TextMessage, []byte("fichier écrit : "+heredocName+"\n"+sh.Invite()))
+				continue
+			}
+			if len(heredocBuf)+len(ligne)+1 > maxWSMessageBytes {
+				heredoc = false
+				heredocBuf = ""
+				_ = conn.WriteMessage(websocket.TextMessage, []byte("fichier trop volumineux (max 64 Ko)\n"+sh.Invite()))
 				continue
 			}
 			heredocBuf += ligne + "\n"
@@ -417,8 +693,12 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 			heredocName = "netpol.yaml"
 			if i := strings.Index(reste, ">"); i >= 0 {
 				partie := strings.TrimSpace(reste[i+1:])
-				partie = strings.Fields(partie)[0]
-				heredocName = filepath.Base(partie)
+				if j := strings.Index(partie, "<<"); j >= 0 {
+					partie = strings.TrimSpace(partie[:j])
+				}
+				if champs := strings.Fields(partie); len(champs) > 0 {
+					heredocName = filepath.Base(champs[0])
+				}
 			}
 			heredoc, heredocBuf = true, ""
 			_ = conn.WriteMessage(websocket.TextMessage, []byte("… collez le YAML puis une ligne EOF\n"))
@@ -433,6 +713,7 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 				for _, a := range autos {
 					s.marquerAuto(eq, a)
 				}
+				s.mettreAJourFin(eq)
 				return nil
 			})
 			out += "\n✔ action IR validée : " + strings.Join(autos, ", ") + "\n"
@@ -440,6 +721,3 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(out+sh.Invite()))
 	}
 }
-
-// garde-fou contre un import inutilisé
-var _ = io.Discard

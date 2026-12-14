@@ -48,8 +48,8 @@ spec:
           - resources:
               kinds: ["Pod"]
       validate:
-        message: "Image hors registres approuvés (ghcr.io/nordik-logistics/, registry.nordik.internal/)."
+        message: "Image hors registres approuvés (ghcr.io/nordik-logistics/)."
         foreach:
           - list: "request.object.spec.containers[]"
             pattern:
-              image: "ghcr.io/nordik-logistics/* | registry.nordik.internal/*"
+              image: "ghcr.io/nordik-logistics/*"

@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,8 @@ var (
 	ErrEquipeDejaInscrite = errors.New("équipe déjà inscrite")
 	ErrEquipeIntrouvable  = errors.New("équipe introuvable")
 	ErrCodeInvalide       = errors.New("code d'accès invalide")
+	ErrCapaciteAtteinte   = errors.New("nombre maximal d'équipes atteint")
+	ErrSessionExpiree     = errors.New("session expirée")
 )
 
 // EtatEtape décrit l'avancement d'une équipe sur une étape.
@@ -61,17 +65,62 @@ type Equipe struct {
 	Confinement      Confinement          `json:"confinement"`
 	Cluster          VueCluster           `json:"cluster"`
 	PolitiqueYaml    string               `json:"politiqueYaml"`
+	NetpolYaml       string               `json:"netpolYaml,omitempty"`
 	Resilience       int                  `json:"resilience"` // 0..200
 	DetailResilience map[string]bool      `json:"detailResilience,omitempty"`
+}
+
+// Cloner retourne une copie profonde de l'équipe afin d'éviter toute course
+// sur les cartes et tranches lors de la sérialisation JSON hors verrou.
+func (e *Equipe) Cloner() *Equipe {
+	if e == nil {
+		return nil
+	}
+	copie := *e
+	copie.Etapes = maps.Clone(e.Etapes)
+	copie.DetailResilience = maps.Clone(e.DetailResilience)
+	copie.Cluster = VueCluster{
+		Pods:             clonerListeMaps(e.Cluster.Pods),
+		Secrets:          clonerListeMaps(e.Cluster.Secrets),
+		ComptesService:   clonerListeMaps(e.Cluster.ComptesService),
+		PolitiquesReseau: clonerListeMaps(e.Cluster.PolitiquesReseau),
+		JetonValide:      e.Cluster.JetonValide,
+	}
+	return &copie
+}
+
+func clonerListeMaps(src []map[string]any) []map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make([]map[string]any, len(src))
+	for i, m := range src {
+		dst[i] = maps.Clone(m)
+	}
+	return dst
 }
 
 // Depot conserve les équipes et le code d'accès unique, et les persiste sur disque.
 type Depot struct {
 	mu               sync.Mutex
 	chemin           string
+	maxEquipes       int
+	sessionTTL       time.Duration
 	CodeEntree       string             `json:"codeEntree"`                 // un seul code, partagé par toutes les équipes
 	CodesInscription []string           `json:"codesInscription,omitempty"` // ancien format, retiré au chargement
 	Equipes          map[string]*Equipe `json:"equipes"`                    // clé = identifiant de session
+}
+
+// ConfigurerLimites règle le plafond d'équipes et la durée de validité des sessions.
+func (d *Depot) ConfigurerLimites(maxEquipes int, ttl time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.maxEquipes = maxEquipes
+	d.sessionTTL = ttl
+}
+
+func (d *Depot) estExpiree(e *Equipe) bool {
+	return d.sessionTTL > 0 && e.DebutLe > 0 && time.Since(time.UnixMilli(e.DebutLe)) > d.sessionTTL
 }
 
 func Nouveau(chemin string) (*Depot, error) {
@@ -166,7 +215,10 @@ func (d *Depot) Inscrire(code, nom string, idsEtapes []string) (*Equipe, error) 
 	code = normaliserCode(code)
 	if e, existe := d.Equipes[code]; existe && code != d.CodeEntree {
 		// identifiant de session : on reprend cette équipe
-		return e, nil
+		if d.estExpiree(e) {
+			return nil, ErrSessionExpiree
+		}
+		return e.Cloner(), nil
 	}
 	if code != d.CodeEntree {
 		return nil, ErrCodeInvalide
@@ -174,8 +226,14 @@ func (d *Depot) Inscrire(code, nom string, idsEtapes []string) (*Equipe, error) 
 	cle := normaliserNom(nom)
 	for _, e := range d.Equipes {
 		if normaliserNom(e.Nom) == cle {
-			return e, nil
+			if d.estExpiree(e) {
+				return nil, ErrSessionExpiree
+			}
+			return e.Cloner(), nil
 		}
+	}
+	if d.maxEquipes > 0 && len(d.Equipes) >= d.maxEquipes {
+		return nil, ErrCapaciteAtteinte
 	}
 	etapes := map[string]EtatEtape{}
 	for _, id := range idsEtapes {
@@ -190,7 +248,7 @@ func (d *Depot) Inscrire(code, nom string, idsEtapes []string) (*Equipe, error) 
 	}
 	d.Equipes[id] = e
 	_ = d.enregistrerVerrouille()
-	return e, nil
+	return e.Cloner(), nil
 }
 
 func (d *Depot) identifiantsPris() map[string]struct{} {
@@ -232,8 +290,10 @@ func (d *Depot) Obtenir(code string) (*Equipe, error) {
 	if !ok {
 		return nil, ErrEquipeIntrouvable
 	}
-	copie := *e
-	return &copie, nil
+	if d.estExpiree(e) {
+		return nil, ErrSessionExpiree
+	}
+	return e.Cloner(), nil
 }
 
 func (d *Depot) MettreAJour(code string, fn func(*Equipe) error) (*Equipe, error) {
@@ -243,12 +303,14 @@ func (d *Depot) MettreAJour(code string, fn func(*Equipe) error) (*Equipe, error
 	if !ok {
 		return nil, ErrEquipeIntrouvable
 	}
+	if d.estExpiree(e) {
+		return nil, ErrSessionExpiree
+	}
 	if err := fn(e); err != nil {
 		return nil, err
 	}
 	_ = d.enregistrerVerrouille()
-	copie := *e
-	return &copie, nil
+	return e.Cloner(), nil
 }
 
 func (d *Depot) Classement() []map[string]any {
@@ -264,7 +326,10 @@ func (d *Depot) Classement() []map[string]any {
 				resolues++
 			}
 		}
-		points += e.Resilience
+		// Compatibilité descendante : si un ancien state.json avait resilience hors a3-4.
+		if e.Resilience > 0 && e.Etapes["a3-4"].Points == 0 {
+			points += e.Resilience
+		}
 		duree := time.Now().UnixMilli() - e.DebutLe
 		if e.FinLe > 0 {
 			duree = e.FinLe - e.DebutLe
@@ -275,14 +340,17 @@ func (d *Depot) Classement() []map[string]any {
 			"confinement": e.Confinement,
 		})
 	}
-	// tri simple : points décroissants
-	for i := 0; i < len(lignes); i++ {
-		for j := i + 1; j < len(lignes); j++ {
-			if lignes[j]["points"].(int) > lignes[i]["points"].(int) {
-				lignes[i], lignes[j] = lignes[j], lignes[i]
-			}
+	sort.Slice(lignes, func(i, j int) bool {
+		pi, pj := lignes[i]["points"].(int), lignes[j]["points"].(int)
+		if pi != pj {
+			return pi > pj
 		}
-	}
+		di, dj := lignes[i]["dureeMs"].(int64), lignes[j]["dureeMs"].(int64)
+		if di != dj {
+			return di < dj
+		}
+		return lignes[i]["nom"].(string) < lignes[j]["nom"].(string)
+	})
 	return lignes
 }
 

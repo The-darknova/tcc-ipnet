@@ -2,12 +2,16 @@ package kyverno
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+var semKyverno = make(chan struct{}, 4)
 
 // Resultat est le verdict de la politique d'admission d'une équipe.
 type Resultat struct {
@@ -21,10 +25,23 @@ type Resultat struct {
 // « kyverno apply » contre le manifeste d'attaque et le pod légitime.
 func Evaluer(bin, contentDir, politiqueYAML string) Resultat {
 	r := Resultat{Bloques: map[string]bool{}}
-	if strings.TrimSpace(politiqueYAML) == "" {
+	sansCommentaires := retirerCommentairesYAML(politiqueYAML)
+	if strings.TrimSpace(sansCommentaires) == "" {
 		r.Erreur = "politique vide"
 		return r
 	}
+	if bin == "" || (!fichierExiste(bin) && !dansLePATH(bin)) {
+		// repli sans binaire : score heuristique sur le YAML sans commentaires
+		r.Sortie = "CLI Kyverno indisponible — score heuristique sur le YAML\n"
+		r.Points = heuristiqueYAML(sansCommentaires)
+		r.Bloques["attaqueRefusee"] = r.Points >= 80
+		sansMin := strings.ToLower(sansCommentaires)
+		r.Bloques["refusePrivilegie"] = strings.Contains(sansMin, "privileged")
+		r.Bloques["refuseHostpath"] = strings.Contains(sansMin, "hostpath")
+		r.Bloques["refuseRegistre"] = regleRegistreValide(sansCommentaires)
+		return r
+	}
+
 	dir, err := os.MkdirTemp("", "tcc-kyverno-*")
 	if err != nil {
 		r.Erreur = err.Error()
@@ -33,61 +50,74 @@ func Evaluer(bin, contentDir, politiqueYAML string) Resultat {
 	defer os.RemoveAll(dir)
 
 	cheminPolitique := filepath.Join(dir, "policy.yaml")
-	if err := os.WriteFile(cheminPolitique, []byte(politiqueYAML), 0o644); err != nil {
+	if err := os.WriteFile(cheminPolitique, []byte(politiqueYAML), 0o600); err != nil {
 		r.Erreur = err.Error()
 		return r
 	}
 	attaque := filepath.Join(contentDir, "evidence", "attack-manifests", "malicious-pod.yaml")
 	legitime := filepath.Join(contentDir, "evidence", "attack-manifests", "good-pod.yaml")
 
-	cmd := exec.Command(bin, "apply", cheminPolitique, "--resource", attaque, "--resource", legitime)
+	semKyverno <- struct{}{}
+	defer func() { <-semKyverno }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "apply", cheminPolitique, "--resource", attaque, "--resource", legitime)
 	var tampon bytes.Buffer
 	cmd.Stdout = &tampon
 	cmd.Stderr = &tampon
 	_ = cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		r.Erreur = "délai dépassé lors de l'évaluation Kyverno"
+		return r
+	}
 	sortie := tampon.String()
 	r.Sortie = sortie
 
 	// Heuristiques sur la sortie texte de Kyverno CLI
 	minuscule := strings.ToLower(sortie)
-	attaqueRefusee := (strings.Contains(minuscule, "node-exporter-sync") && (strings.Contains(minuscule, "fail") || strings.Contains(minuscule, "blocked") || strings.Contains(minuscule, "error"))) ||
-		strings.Contains(minuscule, "privileged") && strings.Contains(minuscule, "fail")
-	// Plus fiable : compter les Pass/Fail par ressource
-	r.Bloques["attaqueRefusee"] = strings.Contains(sortie, "node-exporter-sync") && (strings.Contains(sortie, "Fail") || strings.Contains(sortie, "failed") || strings.Contains(sortie, "validation error"))
-	// Résumé Kyverno : « pass: N, fail: M »
-	r.Bloques["podLegitimeAccepte"] = strings.Contains(sortie, "pass:") && !strings.Contains(sortie, "pass: 0")
-	if strings.Contains(sortie, "report-runner") && strings.Contains(minuscule, "fail: 0") {
-		r.Bloques["podLegitimeAccepte"] = true
+	sansMin := strings.ToLower(sansCommentaires)
+
+	attaqueRefusee := false
+	legitimeEnEchec := false
+	for _, ligne := range strings.Split(minuscule, "\n") {
+		contientEchec := strings.Contains(ligne, "fail") || strings.Contains(ligne, "blocked") || strings.Contains(ligne, "error")
+		if strings.Contains(ligne, "node-exporter-sync") && contientEchec {
+			attaqueRefusee = true
+		}
+		if strings.Contains(ligne, "report-runner") && contientEchec {
+			legitimeEnEchec = true
+		}
 	}
-	// Si l'attaque a des « fail » et qu'il y a des « pass » > 0, le pod légitime a probablement réussi
-	if r.Bloques["attaqueRefusee"] && strings.Contains(sortie, "pass:") {
-		for _, partie := range strings.Split(sortie, ",") {
-			partie = strings.TrimSpace(partie)
-			if strings.HasPrefix(partie, "pass:") {
-				var n int
-				fmt.Sscanf(partie, "pass: %d", &n)
-				if n > 0 {
-					r.Bloques["podLegitimeAccepte"] = true
-				}
+	if strings.Contains(minuscule, "privileged") && strings.Contains(minuscule, "fail") {
+		attaqueRefusee = true
+	}
+
+	passCount := 0
+	for _, partie := range strings.Split(minuscule, ",") {
+		partie = strings.TrimSpace(partie)
+		if strings.HasPrefix(partie, "pass:") {
+			var n int
+			if _, err := fmt.Sscanf(partie, "pass: %d", &n); err == nil && n > passCount {
+				passCount = n
 			}
 		}
 	}
-	r.Bloques["refusePrivilegie"] = strings.Contains(minuscule, "privileged") || strings.Contains(politiqueYAML, "privileged")
-	r.Bloques["refuseHostpath"] = strings.Contains(minuscule, "hostpath") || strings.Contains(politiqueYAML, "hostPath") || strings.Contains(politiqueYAML, "hostpath")
-	r.Bloques["refuseRegistre"] = strings.Contains(politiqueYAML, "ghcr.io/nordik-logistics") || strings.Contains(politiqueYAML, "allowed-registries")
+
+	r.Bloques["attaqueRefusee"] = attaqueRefusee
+	r.Bloques["podLegitimeAccepte"] = !legitimeEnEchec && passCount > 0
+	r.Bloques["refusePrivilegie"] = strings.Contains(minuscule, "privileged") || strings.Contains(sansMin, "privileged")
+	r.Bloques["refuseHostpath"] = strings.Contains(minuscule, "hostpath") || strings.Contains(sansMin, "hostpath")
+	r.Bloques["refuseRegistre"] = regleRegistreValide(sansCommentaires)
 
 	score := 0
-	if r.Bloques["attaqueRefusee"] || attaqueRefusee {
+	if r.Bloques["attaqueRefusee"] {
 		score += 80
-		r.Bloques["attaqueRefusee"] = true
 	}
 	if r.Bloques["podLegitimeAccepte"] {
 		score += 40
-	} else if !strings.Contains(sortie, "report-runner") || !strings.Contains(sortie, "Fail") {
-		// si le pod légitime n'est pas explicitement en échec, petit bonus
-		if !strings.Contains(sortie, "report-runner") || strings.Contains(sortie, "Pass") {
-			score += 20
-		}
+	} else if !legitimeEnEchec && strings.Contains(minuscule, "report-runner") && strings.Contains(minuscule, "pass") {
+		score += 20
 	}
 	if r.Bloques["refusePrivilegie"] {
 		score += 30
@@ -102,30 +132,87 @@ func Evaluer(bin, contentDir, politiqueYAML string) Resultat {
 		score = 200
 	}
 	r.Points = score
-	if bin == "" || !fichierExiste(bin) && !dansLePATH(bin) {
-		// repli sans binaire : score heuristique sur le YAML seul
-		r.Sortie = "CLI Kyverno indisponible — score heuristique sur le YAML\n" + r.Sortie
-		r.Points = heuristiqueYAML(politiqueYAML)
-		r.Bloques["attaqueRefusee"] = r.Points >= 80
-		r.Bloques["refusePrivilegie"] = strings.Contains(politiqueYAML, "privileged")
-		r.Bloques["refuseHostpath"] = strings.Contains(politiqueYAML, "hostPath") || strings.Contains(politiqueYAML, "hostpath")
-		r.Bloques["refuseRegistre"] = strings.Contains(politiqueYAML, "ghcr.io/nordik-logistics")
-	}
 	return r
 }
 
-func heuristiqueYAML(y string) int {
+func regleRegistreValide(sansCommentaires string) bool {
+	if !strings.Contains(sansCommentaires, "ghcr.io/nordik-logistics") {
+		return false
+	}
+	for _, ligne := range strings.Split(sansCommentaires, "\n") {
+		trim := strings.TrimSpace(ligne)
+		if strings.HasPrefix(trim, "message:") {
+			continue
+		}
+		if strings.Contains(ligne, "registry.nordik.internal") {
+			return false
+		}
+	}
+	return true
+}
+
+func retirerCommentairesYAML(y string) string {
+	var out strings.Builder
+	for _, ligne := range strings.Split(y, "\n") {
+		dansSimple := false
+		dansDouble := false
+		echappe := false
+		coupe := len(ligne)
+		for i := 0; i < len(ligne); i++ {
+			ch := ligne[i]
+			if echappe {
+				echappe = false
+				continue
+			}
+			if dansDouble {
+				if ch == '\\' {
+					echappe = true
+				} else if ch == '"' {
+					dansDouble = false
+				}
+				continue
+			}
+			if dansSimple {
+				if ch == '\'' {
+					if i+1 < len(ligne) && ligne[i+1] == '\'' {
+						i++
+					} else {
+						dansSimple = false
+					}
+				}
+				continue
+			}
+			if ch == '"' {
+				dansDouble = true
+			} else if ch == '\'' {
+				dansSimple = true
+			} else if ch == '#' && (i == 0 || ligne[i-1] == ' ' || ligne[i-1] == '\t') {
+				coupe = i
+				break
+			}
+		}
+		nettoyee := strings.TrimRight(ligne[:coupe], " \t\r")
+		if strings.TrimSpace(nettoyee) != "" {
+			out.WriteString(nettoyee)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
+func heuristiqueYAML(sansCommentaires string) int {
+	sansMin := strings.ToLower(sansCommentaires)
 	s := 0
-	if strings.Contains(y, "privileged") {
+	if strings.Contains(sansMin, "privileged") {
 		s += 80
 	}
-	if strings.Contains(y, "hostPath") || strings.Contains(y, "hostpath") {
+	if strings.Contains(sansMin, "hostpath") {
 		s += 50
 	}
-	if strings.Contains(y, "ghcr.io/nordik-logistics") {
+	if regleRegistreValide(sansCommentaires) {
 		s += 40
 	}
-	if strings.Contains(y, "validationFailureAction") {
+	if strings.Contains(sansCommentaires, "validationFailureAction") {
 		s += 10
 	}
 	if s > 200 {

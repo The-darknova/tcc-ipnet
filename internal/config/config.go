@@ -16,6 +16,7 @@ type Config struct {
 	AdminToken   string
 	KyvernoBin   string
 	SessionTTL   time.Duration
+	MaxTeams     int
 	VolReal      bool // si true + dump présent : autorise vol réel (concurrence limitée)
 	EvidenceFile string
 	VolWorkers   int
@@ -30,6 +31,7 @@ func Charger() Config {
 		AdminToken:   variable("ADMIN_TOKEN", "changez-moi"),
 		KyvernoBin:   variable("KYVERNO_BIN", "kyverno"),
 		SessionTTL:   time.Duration(variableEntiere("SESSION_TTL_HOURS", 12)) * time.Hour,
+		MaxTeams:     variableEntiere("MAX_TEAMS", 0),
 		VolReal:      variable("VOL_REAL", "0") == "1",
 		EvidenceFile: variable("EVIDENCE_FILE", ""),
 		VolWorkers:   variableEntiere("VOL_WORKERS", 1),

@@ -228,7 +228,7 @@
         {
           "id": "a3-2",
           "titre": "Supprimer le pod",
-          "question": "Supprimez le pod malveillant <code>node-exporter-sync</code>.",
+          "question": "Supprimez le pod malveillant identifié à l'Acte 2.",
           "format": "action terminal",
           "auto": true,
           "placeholder": "action validée automatiquement",
@@ -247,7 +247,7 @@
         {
           "id": "a3-3",
           "titre": "NetworkPolicy",
-          "question": "Isolez le pod (ou le label app=node-exporter-sync) avec une NetworkPolicy deny-egress.",
+          "question": "Isolez le pod malveillant (label app=&lt;nom-du-pod&gt;) avec une NetworkPolicy deny-egress.",
           "format": "action terminal",
           "auto": true,
           "placeholder": "kubectl apply -f netpol.yaml",
@@ -359,7 +359,7 @@
     ],
     [
       "decodeb64",
-      "Décode la cmdline PowerShell du lab (Base64/UTF-16LE)"
+      "Décode la cmdline -EncodedCommand du lab (Base64/UTF-16LE)"
     ],
     [
       "cat falco-alerts.json",
@@ -382,7 +382,7 @@
       "Confinement : supprimer le pod"
     ],
     [
-      "kubectl delete secret compta-backup-token-lab -n finance",
+      "kubectl delete secret <secret-token> -n finance",
       "Révoquer le jeton de service"
     ],
     [

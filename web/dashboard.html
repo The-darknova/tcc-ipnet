@@ -25,7 +25,7 @@
 <ol class="board-list" id="board-list" aria-live="polite"></ol>
 <script>
 (function () {
-  const bp = location.pathname.includes('/tcc-ipnet') ? '/tcc-ipnet' : '';
+  const bp = location.pathname.replace(/\/dashboard(?:\.html)?\/?$/, '').replace(/\/$/, '');
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const $ = id => document.getElementById(id);
   let totalEtapes = 12;

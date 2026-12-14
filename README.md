@@ -49,7 +49,7 @@ Le parcours noté tient en trois actes :
 Le barème vit dans `content/flags.json` → `parametres` : 100 pts par étape,
 indices à 15 puis 25, deux essais gratuits puis −5 par erreur, plancher à 20.
 Le confinement rapporte 50 pts par action, la résilience jusqu'à 200. Score
-maximal **1350** avec le vrai CLI Kyverno (1330 si le CLI est absent et que le
+maximal **1150** avec le vrai CLI Kyverno (1130 si le CLI est absent et que le
 score devient heuristique).
 
 - **Fil conducteur : l'IA en cybersécurité.** Le scénario illustre les deux
@@ -237,6 +237,7 @@ curl -s localhost:8080/tcc-ipnet/api/health
 | `ADMIN_TOKEN` | `changez-moi` | jeton des routes `/api/admin/*` — **à changer** |
 | `KYVERNO_BIN` | `kyverno` | CLI Kyverno (dans l'image : `/app/kyverno`) |
 | `SESSION_TTL_HOURS` | `12` | durée de session |
+| `MAX_TEAMS` | `0` | nombre maximal d'équipes (`0` = illimité) |
 | `VOL_REAL` | `0` | `1` = Volatility réel (hors image livrée) |
 | `EVIDENCE_FILE` | *(vide)* | chemin passé tel quel à `vol -f`, si `VOL_REAL=1` |
 | `VOL_WORKERS` | `1` | concurrence `vol` en mode réel |

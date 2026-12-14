@@ -1,11 +1,6 @@
 (function () {
   'use strict';
-  const bp = (() => {
-    const p = location.pathname;
-    if (p.startsWith('/tcc-ipnet')) return '/tcc-ipnet';
-    const i = p.indexOf('/web'); // développement
-    return '';
-  })();
+  const bp = location.pathname.replace(/\/(?:index\.html)?$/, '').replace(/\/$/, '');
   const api = (chemin, opt) => fetch(bp + chemin, opt).then(async r => {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || r.statusText);
@@ -15,7 +10,11 @@
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const tpl = (s, iocs) => String(s).replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, k) => esc(iocs[k] || _));
 
-  let cfg = null, equipe = null, term = null, ws = null, fit = null;
+  let cfg = null, equipe = null, term = null, ws = null, fit = null, hudTimer = null;
+  let termResizeObs = null, scenarioTimer = null;
+  const sorties = [];
+  const PROMPT_TXT = 'analyste@tcc-ipnet:/evidence$ ';
+  const stripAnsi = s => String(s).replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
 
   function ticketHtml(c) {
     const t = c.contenu.ticket;
@@ -27,7 +26,6 @@
   function pointsDe(e) {
     let s = 0;
     Object.values(e.etapes || {}).forEach(st => s += st.points || 0);
-    s += e.resilience || 0;
     return s;
   }
 
@@ -79,9 +77,13 @@
         let html = `<div class="card-head"><span class="num">${ai+1}.${si+1}</span><h2>${etape.titre}</h2>${badge}</div>`;
         if (accessible) {
           html += `<p>${tpl(etape.question, cfg.iocs)}</p>`;
+          const explication = (equipe.explications && equipe.explications[etape.id]) || etape.explication || '';
+          const attaque = (equipe.attaques && equipe.attaques[etape.id]) || etape.attaque;
+          const indicesDevoiles = (equipe.indicesDevoiles && equipe.indicesDevoiles[etape.id]) || etape.indices || [];
+          const nbIndices = etape.nbIndices ?? (etape.indices || []).length;
           if (etape.auto) {
             html += `<p class="format muted">Validation automatique via le terminal ou les boutons de confinement / Kyverno.</p>`;
-            if (st.statut === 'resolue') html += `<div class="explain"><strong>OK.</strong> ${tpl(etape.explication, cfg.iocs)}</div>`;
+            if (st.statut === 'resolue' && explication) html += `<div class="explain"><strong>OK.</strong> ${tpl(explication, cfg.iocs)}</div>`;
           } else if (st.statut !== 'resolue') {
             html += `<p class="format">Format : ${etape.format}</p>
               <form class="row grow answer-form" data-step="${etape.id}">
@@ -89,12 +91,12 @@
                 <button class="btn primary" type="submit">Valider</button>
               </form>
               <div class="feedback" id="fb-${etape.id}"></div>`;
-            for (let h=0; h<st.indices; h++) html += `<div class="hint-box"><div class="hl">Indice ${h+1}</div>${tpl(etape.indices[h], cfg.iocs)}</div>`;
-            if (st.indices < (etape.indices||[]).length)
-              html += `<button class="btn hint small" type="button" data-hint="${etape.id}">💡 Indice (−${cfg.coutsIndices[st.indices]} pts)</button>`;
+            for (let h=0; h<indicesDevoiles.length; h++) html += `<div class="hint-box"><div class="hl">Indice ${h+1}</div>${tpl(indicesDevoiles[h], cfg.iocs)}</div>`;
+            if (st.indices < nbIndices)
+              html += `<button class="btn hint small" type="button" data-hint="${etape.id}">💡 Indice (−${cfg.coutsIndices[st.indices] ?? 0} pts)</button>`;
           } else {
-            html += `<div class="explain"><strong>Débrief.</strong> ${tpl(etape.explication, cfg.iocs)}</div>`;
-            if (etape.attaque) html += `<div class="tags">${etape.attaque.map(a=>`<span class="tag">${a[0]} · ${a[1]}</span>`).join('')}</div>`;
+            if (explication) html += `<div class="explain"><strong>Débrief.</strong> ${tpl(explication, cfg.iocs)}</div>`;
+            if (attaque) html += `<div class="tags">${attaque.map(a=>`<span class="tag">${a[0]} · ${a[1]}</span>`).join('')}</div>`;
           }
         }
         el.innerHTML = html;
@@ -104,12 +106,14 @@
     // fin du parcours ?
     const toutFini = cfg.contenu.actes.every(a => a.etapes.every(s => etapeReglee(s.id)));
     if (toutFini) afficherFin();
+    else $('end-card').hidden = true;
   }
 
   function afficherFin() {
     $('end-card').hidden = false;
-    const lignes = (cfg.contenu.resumeAttaque||[]).map(r =>
-      `<tr><td class="mono">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join('');
+    const resume = (equipe && equipe.resumeAttaque) || cfg.contenu.resumeAttaque || [];
+    const lignes = resume.map(r =>
+      `<tr><td class="mono">${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join('');
     $('end-attack').innerHTML = `<thead><tr><th>ID</th><th>Technique</th><th>Tactique</th><th>Incident</th></tr></thead><tbody>${lignes}</tbody>`;
     $('end-score').innerHTML = [
       [pointsDe(equipe),'Points totaux'],[equipe.resilience||0,'Résilience'],
@@ -122,38 +126,233 @@
     majHud(); afficherActes();
   }
 
+  function brancherLecteur() {
+    const dlg = $('term-reader');
+    if (!dlg || dlg.dataset.bound) return;
+    dlg.dataset.bound = '1';
+    const sel = $('reader-select');
+    const inp = $('reader-filter');
+    const pre = $('reader-pre');
+    const cnt = $('reader-count');
+    const wrapBtn = $('btn-reader-wrap');
+    const copyBtn = $('btn-reader-copy');
+
+    const surlignerHtml = (ligne, motif) => {
+      if (!motif) return esc(ligne);
+      const min = ligne.toLowerCase();
+      const mot = motif.toLowerCase();
+      let out = '', pos = 0;
+      while (true) {
+        const idx = min.indexOf(mot, pos);
+        if (idx < 0) {
+          out += esc(ligne.slice(pos));
+          break;
+        }
+        out += esc(ligne.slice(pos, idx)) + '<mark>' + esc(ligne.slice(idx, idx + motif.length)) + '</mark>';
+        pos = idx + motif.length;
+      }
+      return out;
+    };
+
+    const rendre = () => {
+      const idx = Number(sel.value);
+      const item = sorties[idx];
+      if (!item) {
+        pre.textContent = '(aucune sortie enregistrée — exécutez une commande dans la console)';
+        cnt.textContent = '';
+        return;
+      }
+      const lignes = item.text.split('\n');
+      const motif = inp.value.trim();
+      const motMin = motif.toLowerCase();
+      const filtrees = motif ? lignes.filter(l => l.toLowerCase().includes(motMin)) : lignes;
+      pre.innerHTML = filtrees.length
+        ? filtrees.map(l => surlignerHtml(l, motif)).join('\n')
+        : '<span class="muted">(aucune ligne correspondante)</span>';
+      cnt.textContent = motif
+        ? `${filtrees.length} / ${lignes.length} lignes`
+        : `${lignes.length} lignes`;
+    };
+
+    sel.onchange = rendre;
+    inp.oninput = rendre;
+    wrapBtn.onclick = () => {
+      const on = pre.classList.toggle('wrap');
+      wrapBtn.setAttribute('aria-pressed', String(on));
+    };
+    copyBtn.onclick = async () => {
+      const txt = pre.innerText || pre.textContent || '';
+      if (!navigator.clipboard) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = 'Copié ✔';
+        setTimeout(() => { copyBtn.textContent = orig; }, 1400);
+      } catch (_) {}
+    };
+    dlg.addEventListener('click', (ev) => {
+      if (ev.target === dlg) dlg.close();
+    });
+    dlg._rendre = rendre;
+  }
+
   function connecterTerminal() {
     const el = $('term');
     el.innerHTML = '';
-    term = new Terminal({ cursorBlink:true, fontSize:14, theme:{ background:'#000', foreground:'#d6e2f0' } });
+    term = new Terminal({
+      cursorBlink: true,
+      scrollback: 10000,
+      fontSize: 13,
+      lineHeight: 1.32,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+      theme: {
+        background: '#070c13',
+        foreground: '#dbe7f5',
+        cursor: '#19e3a1',
+        selectionBackground: '#38bdf844',
+        cyan: '#38bdf8',
+        green: '#19e3a1',
+        yellow: '#fbbf24',
+        red: '#ff5c6c',
+        brightBlack: '#6b829e'
+      }
+    });
     fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
-    term.open(el); fit.fit();
+    term.open(el);
+    const ajuster = () => { try { fit && fit.fit(); } catch (_) {} };
+    ajuster();
+
+    if (termResizeObs) termResizeObs.disconnect();
+    if (typeof ResizeObserver !== 'undefined') {
+      termResizeObs = new ResizeObserver(() => requestAnimationFrame(ajuster));
+      termResizeObs.observe(el);
+    }
+
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     ws = new WebSocket(`${proto}://${location.host}${bp}/api/ws?code=${encodeURIComponent(equipe.code)}`);
     let ligne = '';
+    let derniereCmd = '';
+    let tamponSortie = '';
+    const cmdHistory = [];
+    let histIdx = 0;
+
+    const remplacerLigne = (nouvelle) => {
+      term.write('\b \b'.repeat(ligne.length) + nouvelle);
+      ligne = nouvelle;
+    };
+
     ws.onmessage = (ev) => {
-      if (ev.data === '[[CLEAR]]') { term.clear(); return; }
+      if (ev.data === '[[CLEAR]]') { term.clear(); tamponSortie = ''; return; }
       term.write(ev.data.replace(/\n/g, '\r\n'));
+
+      const propre = stripAnsi(ev.data);
+      tamponSortie += propre;
+      if (tamponSortie.endsWith(PROMPT_TXT)) {
+        const corps = tamponSortie.slice(0, -PROMPT_TXT.length).replace(/^\n+|\n+$/g, '');
+        if (derniereCmd && corps) {
+          sorties.push({ cmd: derniereCmd, text: corps });
+          if (sorties.length > 10) sorties.shift();
+        }
+        tamponSortie = '';
+        derniereCmd = '';
+      }
+
+      if (ev.data.includes('✔ action IR validée')) {
+        rafraichirEquipe().catch(() => {});
+      }
     };
     ws.onclose = () => term.writeln('\r\n[déconnecté — rechargez la page]');
+    const envoyer = (msg) => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg);
+    };
     term.onData(donnees => {
-      for (const ch of donnees) {
-        if (ch === '\r') {
+      if (donnees === '\x1b[A') {
+        if (histIdx > 0) {
+          histIdx--;
+          remplacerLigne(cmdHistory[histIdx]);
+        }
+        return;
+      }
+      if (donnees === '\x1b[B') {
+        if (histIdx < cmdHistory.length - 1) {
+          histIdx++;
+          remplacerLigne(cmdHistory[histIdx]);
+        } else {
+          histIdx = cmdHistory.length;
+          remplacerLigne('');
+        }
+        return;
+      }
+      if (donnees.startsWith('\x1b')) return;
+      const normalise = donnees.replace(/\r\n/g, '\r');
+      for (const ch of normalise) {
+        if (ch === '\r' || ch === '\n') {
           term.write('\r\n');
-          ws.send(ligne);
+          const cmdTrim = ligne.trim();
+          if (cmdTrim && cmdTrim !== 'clear') {
+            derniereCmd = cmdTrim;
+            tamponSortie = '';
+            if (cmdHistory[cmdHistory.length - 1] !== cmdTrim) cmdHistory.push(cmdTrim);
+            if (cmdHistory.length > 50) cmdHistory.shift();
+          } else {
+            derniereCmd = '';
+          }
+          histIdx = cmdHistory.length;
+          envoyer(ligne);
           ligne = '';
         } else if (ch === '\u007f') {
           if (ligne.length) { ligne = ligne.slice(0,-1); term.write('\b \b'); }
         } else if (ch === '\u0003') {
-          ligne = ''; term.write('^C\r\n'); ws.send('');
-        } else {
+          ligne = ''; derniereCmd = ''; tamponSortie = '';
+          term.write('^C\r\n'); envoyer('');
+        } else if (ch >= ' ') {
           ligne += ch; term.write(ch);
         }
       }
     });
-    window.addEventListener('resize', () => fit && fit.fit());
-    $('btn-term-clear').onclick = () => { term.clear(); ws.send('clear'); };
+    window.addEventListener('resize', ajuster);
+    $('btn-term-clear').onclick = () => { term.clear(); tamponSortie = ''; envoyer('clear'); term.focus(); };
+    if ($('btn-term-smaller')) $('btn-term-smaller').onclick = () => {
+      term.options.fontSize = Math.max(11, (term.options.fontSize || 13) - 1);
+      ajuster(); term.focus();
+    };
+    if ($('btn-term-larger')) $('btn-term-larger').onclick = () => {
+      term.options.fontSize = Math.min(18, (term.options.fontSize || 13) + 1);
+      ajuster(); term.focus();
+    };
+    const colTerm = document.querySelector('.col-term');
+    const btnExpand = $('btn-term-expand');
+    const basculerAgrandissement = (forcer) => {
+      if (!colTerm || !btnExpand) return;
+      const actif = typeof forcer === 'boolean' ? forcer : !colTerm.classList.contains('term-expanded');
+      colTerm.classList.toggle('term-expanded', actif);
+      document.body.classList.toggle('has-term-expanded', actif);
+      btnExpand.textContent = actif ? 'Réduire' : 'Agrandir';
+      btnExpand.setAttribute('aria-expanded', String(actif));
+      requestAnimationFrame(ajuster);
+      term.focus();
+    };
+    if (btnExpand) btnExpand.onclick = () => basculerAgrandissement();
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && colTerm && colTerm.classList.contains('term-expanded') && !document.querySelector('dialog[open]')) {
+        basculerAgrandissement(false);
+      }
+    });
+    brancherLecteur();
+    if ($('btn-term-reader')) $('btn-term-reader').onclick = () => {
+      const dlg = $('term-reader');
+      const sel = $('reader-select');
+      sel.innerHTML = sorties.length
+        ? sorties.slice().reverse().map((s, revIdx) => {
+            const realIdx = sorties.length - 1 - revIdx;
+            return `<option value="${realIdx}">${esc(s.cmd)}</option>`;
+          }).join('')
+        : '<option value="-1">Aucune sortie</option>';
+      sel.value = sorties.length ? String(sorties.length - 1) : '-1';
+      if (dlg._rendre) dlg._rendre();
+      if (!dlg.open) dlg.showModal();
+    };
   }
 
   async function demarrer() {
@@ -198,7 +397,8 @@
     $('topbar').hidden = false;
     $('ticket-main').innerHTML = ticketHtml(cfg);
     majHud(); afficherActes(); connecterTerminal();
-    setInterval(() => { if (equipe && !equipe.finLe) majHud(); }, 1000);
+    if (hudTimer) clearInterval(hudTimer);
+    hudTimer = setInterval(() => { if (equipe && !equipe.finLe) majHud(); }, 1000);
   }
 
   document.addEventListener('submit', async (e) => {
@@ -264,20 +464,63 @@
     }
   };
 
+  function etapesScenario() {
+    const i = cfg.iocs || {};
+    const hote = i.HOTE || 'poste compta';
+    const user = i.UTILISATEUR || 'utilisateur';
+    return [
+      {
+        acte: 'Introduction',
+        zone: 'Poste comptabilité',
+        titre: 'Ouverture de la facture piégée',
+        resume: `Sur le poste ${hote} (session ${user}), une pièce jointe bureautique piégée est ouverte. Une macro lance un interpréteur de commandes en arrière-plan.`,
+        soc: 'Repérer la chaîne de processus parent → enfant dès l\'accès initial.'
+      },
+      {
+        acte: 'Acte 1 — Mémoire',
+        zone: 'Mémoire vive (Volatility)',
+        titre: 'Script masqué et dépôt de charge utile',
+        resume: 'Un script encodé s\'exécute sans fenêtre visible, télécharge un exécutable dans le profil utilisateur et laisse ses traces en mémoire vive.',
+        soc: 'Volatility 3 (pstree, cmdline) révèle le script encodé même effacé du disque.'
+      },
+      {
+        acte: 'Acte 1 — Mémoire',
+        zone: 'Pare-feu NDR ↔ C2',
+        titre: 'Canal sortant persistant vers un C2',
+        resume: 'La charge utile établit une connexion TCP sortante inhabituelle vers un serveur externe. Le pare-feu NDR remonte l\'alerte qui ouvre le ticket.',
+        soc: 'Corréler les connexions actives (netscan) avec les processus suspects en RAM.'
+      },
+      {
+        acte: 'Acte 1 → 2 — Pivot',
+        zone: 'Poste → API Kubernetes',
+        titre: 'Vol d\'identifiants Kubernetes en RAM',
+        resume: 'Un outil d\'administration cloud resté ouvert sur le poste expose un fragment de configuration et un jeton de compte de service sur-privilégié.',
+        soc: 'Inspecter les variables d\'environnement (envars) et les artefacts mémoire.'
+      },
+      {
+        acte: 'Acte 2 — Pivot Cloud',
+        zone: 'Cluster Kubernetes',
+        titre: 'Conteneur privilégié, montage hôte et exfiltration',
+        resume: 'Avec le jeton dérobé, l\'attaquant crée un pod privilégié montant la racine du nœud, lit un secret applicatif et déclenche les sondes runtime (Falco & Audit).',
+        soc: 'Croiser le journal d\'audit Kubernetes, les alertes Falco et l\'inspection kubectl.'
+      },
+      {
+        acte: 'Acte 3 — Réponse → Résilience',
+        zone: 'Contrôle d\'admission',
+        titre: 'Confinement et blocage à l\'admission',
+        resume: 'Le pod illégitime est supprimé, le jeton révoqué, l\'egress isolé par NetworkPolicy et une politique Kyverno bloque toute tentative rejouée.',
+        soc: 'Passer de la détection après coup (runtime) à la prévention systématique (admission).'
+      }
+    ];
+  }
+
   function htmlScenario() {
     const i = cfg.iocs || {};
     const ticket = (cfg.contenu && cfg.contenu.ticket) || {};
     const ent = esc(i.ENTREPRISE || 'Nordik Logistics');
     const hote = esc(i.HOTE || 'le poste');
     const user = esc(i.UTILISATEUR || 'comptabilité');
-    const etapes = [
-      ['Facture', 'Une pièce jointe est ouverte sur le poste de la comptabilité.'],
-      ['Exécution', 'Un script lance un interpréteur sur la machine.'],
-      ['Sortie', 'Le pare-feu voit un flux qui ne ressemble pas au trafic habituel.'],
-      ['Jeton', 'La mémoire contient encore de quoi parler à un cluster.'],
-      ['Cluster', 'Un workload illégitime apparaît côté cloud.'],
-      ['Résilience', 'Contenir, puis empêcher le même geste de réussir encore.']
-    ];
+    const etapes = etapesScenario();
     const budget = [
       ['Intro', 3, 'Ticket et console'],
       ['Acte 1', 12, 'Mémoire du poste'],
@@ -286,44 +529,327 @@
       ['Finale', 3, 'Débrief']
     ];
     const maxMin = 12;
-    const xs = etapes.map((_, n) => 62 + n * 124);
-    const y = 52;
-    const ligne = xs[0] + ',' + y + ' ' + xs[xs.length - 1] + ',' + y;
-    const cercles = etapes.map((et, n) =>
-      '<g class="chain-node" style="--i:' + n + '">' +
-      '<circle cx="' + xs[n] + '" cy="' + y + '" r="16" />' +
-      '<text x="' + xs[n] + '" y="' + (y + 4) + '" text-anchor="middle">' + (n + 1) + '</text>' +
-      '<text class="chain-label" x="' + xs[n] + '" y="' + (y + 40) + '" text-anchor="middle">' + esc(et[0]) + '</text>' +
-      '</g>').join('');
+
+    const svg = `
+    <svg class="scene-svg" viewBox="0 0 880 390" role="img" aria-label="Architecture animée de l'incident en six étapes, du poste comptabilité au cluster Kubernetes et au blocage Kyverno">
+      <defs>
+        <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#38bdf8" />
+        </marker>
+        <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#ff5c6c" />
+        </marker>
+        <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#fbbf24" />
+        </marker>
+        <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#19e3a1" />
+        </marker>
+        <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#46607d" />
+        </marker>
+      </defs>
+
+      <!-- Trois zones architecturales -->
+      <g class="zone zone-host">
+        <rect class="zone-box" x="18" y="16" width="250" height="358" rx="14" />
+        <text class="zone-title" x="34" y="38">POSTE COMPTA · ${hote}</text>
+        <text class="zone-sub" x="34" y="53">Windows · Capture RAM</text>
+      </g>
+      <g class="zone zone-net">
+        <rect class="zone-box" x="306" y="16" width="258" height="358" rx="14" />
+        <text class="zone-title" x="322" y="38">RÉSEAU &amp; PASSERELLE</text>
+        <text class="zone-sub" x="322" y="53">Pare-feu NDR · C2 · Pivot</text>
+      </g>
+      <g class="zone zone-k8s">
+        <rect class="zone-box" x="602" y="16" width="260" height="358" rx="14" />
+        <text class="zone-title" x="618" y="38">CLUSTER KUBERNETES</text>
+        <text class="zone-sub" x="618" y="53">Namespace métier · Cloud</text>
+      </g>
+
+      <!-- Flux inter-zones (base + couche animée par étape) -->
+      <!-- Etape 0 : Facture -> Arbre de processus -->
+      <g class="flow flow-s0">
+        <path class="flow-trail" d="M 143 128 L 143 154" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-amber" d="M 143 128 L 143 154" marker-end="url(#arr-amber)" />
+      </g>
+
+      <!-- Etape 1 : Escalade interne / RAM Volatility -->
+      <g class="flow flow-s1">
+        <path class="flow-trail" d="M 248 184 C 276 184, 276 226, 248 226" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-cyan" d="M 248 184 C 276 184, 276 226, 248 226" marker-end="url(#arr-cyan)" />
+      </g>
+
+      <!-- Etape 2 : Connexion sortante via NDR -> C2 et retour charge utile -->
+      <g class="flow flow-s2">
+        <path class="flow-trail" d="M 250 188 C 296 188, 304 202, 344 202" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 435 170 L 435 140" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 326 102 C 284 102, 288 172, 250 172" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-red" d="M 250 188 C 296 188, 304 202, 344 202" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-red" d="M 435 170 L 435 140" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-amber" d="M 326 102 C 284 102, 288 172, 250 172" marker-end="url(#arr-amber)" />
+      </g>
+
+      <!-- Etape 3 : RAM expose le jeton -> Canal API -->
+      <g class="flow flow-s3">
+        <path class="flow-trail" d="M 143 254 L 143 282" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 250 316 L 326 316" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-cyan" d="M 143 254 L 143 282" marker-end="url(#arr-cyan)" />
+        <path class="flow-pulse flow-cyan" d="M 250 316 L 326 316" marker-end="url(#arr-cyan)" />
+      </g>
+
+      <!-- Etape 4 : Pivot API -> Pod malveillant -> Secret -> Exfiltration -->
+      <g class="flow flow-s4">
+        <path class="flow-trail" d="M 544 316 C 580 316, 578 228, 620 228" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 732 264 L 732 284" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 620 326 C 578 326, 580 116, 544 116" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-red" d="M 544 316 C 580 316, 578 228, 620 228" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-red" d="M 732 264 L 732 284" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-red" d="M 620 326 C 578 326, 580 116, 544 116" marker-end="url(#arr-red)" />
+      </g>
+
+      <!-- Etape 5 : Rejeu attaque bloqué sur le bouclier Kyverno -->
+      <g class="flow flow-s5">
+        <path class="flow-pulse flow-green" d="M 544 298 C 582 298, 576 92, 616 92" />
+        <path class="flow-bounce" d="M 616 92 C 594 92, 584 74, 570 58" marker-end="url(#arr-red)" />
+        <g class="blocked-tag">
+          <rect x="546" y="42" width="64" height="20" rx="6" />
+          <text x="578" y="55" text-anchor="middle">BLOQUÉ</text>
+        </g>
+      </g>
+
+      <!-- Noeuds Zone 1 -->
+      <g class="node node-phish">
+        <rect class="node-box" x="36" y="68" width="214" height="60" rx="10" />
+        <rect class="pill-box pill-amber" x="48" y="79" width="44" height="17" rx="5" />
+        <text class="pill-txt pill-amber" x="70" y="91" text-anchor="middle">DOCM</text>
+        <text class="node-title" x="100" y="91">Facture piégée</text>
+        <text class="node-sub" x="48" y="112">Ouverture (${user}) · macro simulée</text>
+      </g>
+
+      <g class="node node-ram">
+        <rect class="node-box" x="36" y="154" width="214" height="100" rx="10" />
+        <rect class="pill-box pill-cyan" x="48" y="165" width="38" height="17" rx="5" />
+        <text class="pill-txt pill-cyan" x="67" y="177" text-anchor="middle">RAM</text>
+        <text class="node-title" x="94" y="177">Processus &amp; script</text>
+        <text class="node-sub" x="48" y="198">Interpréteur caché → charge utile</text>
+        <text class="node-sub" x="48" y="214">Dump mémoire capturé</text>
+        <rect class="vol-chip" x="48" y="226" width="138" height="20" rx="5" />
+        <text class="vol-chip-txt" x="117" y="240" text-anchor="middle">Volatility 3 · pstree / cmdline</text>
+      </g>
+
+      <g class="node node-token">
+        <rect class="node-box" x="36" y="282" width="214" height="72" rx="10" />
+        <rect class="pill-box pill-cyan" x="48" y="294" width="48" height="17" rx="5" />
+        <text class="pill-txt pill-cyan" x="72" y="306" text-anchor="middle">TOKEN</text>
+        <text class="node-title" x="104" y="306">Jeton cloud en RAM</text>
+        <text class="node-sub" x="48" y="326">Client kube actif + config exposée</text>
+        <text class="node-sub" x="48" y="341">Compte de service sur-privilégié</text>
+        <g class="stamp-revoked">
+          <rect x="164" y="292" width="76" height="20" rx="5" />
+          <text x="202" y="305" text-anchor="middle">RÉVOQUÉ</text>
+        </g>
+      </g>
+
+      <!-- Noeuds Zone 2 -->
+      <g class="node node-c2">
+        <rect class="node-box" x="326" y="68" width="218" height="72" rx="10" />
+        <rect class="pill-box pill-red" x="338" y="80" width="32" height="17" rx="5" />
+        <text class="pill-txt pill-red" x="354" y="92" text-anchor="middle">C2</text>
+        <text class="node-title" x="378" y="92">Serveur externe (C2)</text>
+        <text class="node-sub" x="338" y="112">Distribution binaire &amp; canal TCP</text>
+        <text class="node-sub" x="338" y="127">Collecte d'exfiltration</text>
+      </g>
+
+      <g class="node node-ndr">
+        <circle class="ndr-ring" cx="435" cy="201" r="34" />
+        <rect class="node-box" x="344" y="170" width="182" height="62" rx="10" />
+        <rect class="pill-box pill-amber" x="356" y="181" width="38" height="17" rx="5" />
+        <text class="pill-txt pill-amber" x="375" y="193" text-anchor="middle">NDR</text>
+        <text class="node-title" x="402" y="193">Pare-feu réseau</text>
+        <text class="node-sub" x="356" y="214">Flux sortant anormal détecté</text>
+      </g>
+
+      <g class="node node-pivot">
+        <rect class="node-box" x="326" y="282" width="218" height="72" rx="10" />
+        <rect class="pill-box pill-cyan" x="338" y="294" width="44" height="17" rx="5" />
+        <text class="pill-txt pill-cyan" x="360" y="306" text-anchor="middle">PIVOT</text>
+        <text class="node-title" x="390" y="306">API Cloud distante</text>
+        <text class="node-sub" x="338" y="326">Rebond du poste vers le cluster</text>
+        <text class="node-sub" x="338" y="341">Audit Kubernetes activé</text>
+      </g>
+
+      <!-- Noeuds Zone 3 -->
+      <g class="node node-kyverno">
+        <rect class="node-box shield-box" x="620" y="68" width="224" height="46" rx="10" />
+        <rect class="pill-box pill-green" x="632" y="82" width="60" height="18" rx="5" />
+        <text class="pill-txt pill-green" x="662" y="94" text-anchor="middle">KYVERNO</text>
+        <text class="node-title" x="700" y="90">Admission Enforce</text>
+        <text class="node-sub" x="700" y="104">Privilèges · hostPath · registres</text>
+      </g>
+
+      <g class="node node-goodpod">
+        <rect class="node-box" x="620" y="126" width="224" height="50" rx="10" />
+        <rect class="pill-box pill-green" x="632" y="137" width="32" height="17" rx="5" />
+        <text class="pill-txt pill-green" x="648" y="149" text-anchor="middle">OK</text>
+        <text class="node-title" x="672" y="149">Pod métier légitime</text>
+        <text class="node-sub" x="632" y="166">Registre approuvé · isolé</text>
+      </g>
+
+      <g class="node node-malpod">
+        <rect class="netpol-cage" x="614" y="186" width="236" height="82" rx="13" />
+        <rect class="node-box" x="620" y="192" width="224" height="70" rx="10" />
+        <rect class="pill-box pill-red" x="632" y="203" width="44" height="17" rx="5" />
+        <text class="pill-txt pill-red" x="654" y="215" text-anchor="middle">FALCO</text>
+        <text class="node-title" x="684" y="215">Workload illégitime</text>
+        <text class="node-sub" x="632" y="234">Privilégié · montage hôte /</text>
+        <text class="node-sub" x="632" y="249">Image hors registre approuvé</text>
+        <g class="stamp-contained">
+          <rect x="752" y="199" width="84" height="20" rx="5" />
+          <text x="794" y="212" text-anchor="middle">CONFINÉ</text>
+        </g>
+      </g>
+
+      <g class="node node-secret">
+        <rect class="node-box" x="620" y="284" width="224" height="70" rx="10" />
+        <rect class="pill-box pill-amber" x="632" y="296" width="54" height="17" rx="5" />
+        <text class="pill-txt pill-amber" x="659" y="308" text-anchor="middle">SECRET</text>
+        <text class="node-title" x="694" y="308">Secret applicatif</text>
+        <text class="node-sub" x="632" y="328">Lu via le pod compromis</text>
+        <text class="node-sub" x="632" y="343">Protégé après confinement</text>
+      </g>
+    </svg>`;
+
     const liste = etapes.map((et, n) =>
-      '<li style="--i:' + n + '"><span class="chain-k">' + (n + 1) + '</span><div><strong>' + esc(et[0]) + '</strong><p>' + esc(et[1]) + '</p></div></li>').join('');
+      `<li data-step-idx="${n}" tabindex="0" role="button" aria-label="Étape ${n + 1} : ${esc(et.titre)}">` +
+      `<span class="chain-k">${n + 1}</span>` +
+      `<div><span class="chain-act">${esc(et.acte)}</span><strong>${esc(et.titre)}</strong><p>${esc(et.resume)}</p></div>` +
+      `</li>`).join('');
+
     const barres = budget.map((b, n) => {
       const pct = Math.round(b[1] / maxMin * 100);
       return '<div class="budget-row" style="--i:' + n + '"><span class="budget-name">' + esc(b[0]) + '</span>' +
         '<span class="track" title="' + b[1] + ' min"><span class="fill" style="--w:' + pct + '%"></span></span>' +
         '<span class="mono budget-min">' + b[1] + ' min</span><span class="muted small">' + esc(b[2]) + '</span></div>';
     }).join('');
+
     return '<p class="scenario-lead">Chez <strong>' + ent + '</strong>, le poste <code>' + hote + '</code> ' +
       '(compte <code>' + user + '</code>) a ouvert une facture. Le ticket <code>' + esc(ticket.id || 'INC-2026-1042') + '</code> ' +
-      'demande de reconstituer l\'attaque, de suivre le passage vers le cloud, puis de contenir et de durcir.</p>' +
-      '<p class="muted small">Ce briefing décrit le cadre. Les indicateurs précis se trouvent dans la console, pas ici.</p>' +
-      '<h3>Chaîne de l\'incident</h3>' +
-      '<svg class="chain-svg" viewBox="0 0 744 118" role="img" aria-label="Chaîne en six étapes, de la facture à la résilience">' +
-      '<polyline class="chain-base" points="' + ligne + '" />' +
-      '<polyline class="chain-pulse" points="' + ligne + '" />' +
-      cercles + '</svg>' +
-      '<ol class="chain">' + liste + '</ol>' +
+      'demande de reconstituer l\'attaque en mémoire, de suivre le pivot vers Kubernetes, puis de contenir et durcir.</p>' +
+      '<p class="muted small">Ce briefing animé illustre l\'architecture complète de l\'incident sans dévoiler les indicateurs : ceux-ci restent à extraire dans la console.</p>' +
+      '<div class="scenario-theater" id="scenario-theater" data-stage="0">' +
+      '  <div class="theater-bar">' +
+      '    <div class="theater-status">' +
+      '      <span class="badge ok mono" id="theater-step-pill">Étape 1 / 6</span>' +
+      '      <span class="badge" id="theater-act-pill">Introduction</span>' +
+      '      <span class="muted small" id="theater-zone-pill">Poste comptabilité</span>' +
+      '    </div>' +
+      '    <div class="theater-controls">' +
+      '      <button class="btn ghost small" id="btn-scene-prev" type="button" aria-label="Étape précédente">◀ Précédent</button>' +
+      '      <button class="btn small" id="btn-scene-play" type="button" aria-pressed="true">❚❚ Pause</button>' +
+      '      <button class="btn ghost small" id="btn-scene-next" type="button" aria-label="Étape suivante">Suivant ▶</button>' +
+      '      <button class="btn ghost small" id="btn-scene-replay" type="button" aria-label="Rejouer depuis le début">↻ Rejouer</button>' +
+      '    </div>' +
+      '  </div>' +
+      svg +
+      '  <div class="theater-narrative" id="scenario-narrative" aria-live="polite"></div>' +
+      '</div>' +
+      '<ol class="chain" id="scenario-cards">' + liste + '</ol>' +
+      '<div class="ia-callout">' +
+      '  <strong>Fil conducteur — IA en cybersécurité :</strong>' +
+      '  <span>Côté attaquant, l\'IA facilite des leurres crédibles et des scripts obfusqués ; côté Blue Team, elle accélère le tri des journaux (<code>jq</code>, corrélation), toujours sous <strong>vérification humaine</strong> dans les preuves.</span>' +
+      '</div>' +
       '<h3>Budget de 40 minutes</h3>' +
       '<div class="budget" role="img" aria-label="Intro 3 minutes, acte 1 12 minutes, acte 2 10 minutes, acte 3 12 minutes, finale 3 minutes">' +
       barres + '</div>';
   }
 
   function brancherScenario() {
+    const boite = $('scenario');
+    if (!boite) return;
+    const arreterLecture = () => {
+      if (scenarioTimer) { clearInterval(scenarioTimer); scenarioTimer = null; }
+    };
     const ouvrir = () => {
-      const boite = $('scenario');
+      arreterLecture();
       $('scenario-body').innerHTML = htmlScenario();
+      const etapes = etapesScenario();
+      const theater = $('scenario-theater');
+      const cards = Array.from(document.querySelectorAll('#scenario-cards li'));
+      const btnPlay = $('btn-scene-play');
+      const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let idx = 0;
+      let lecture = !reduceMotion;
+
+      const afficherEtape = (n) => {
+        idx = ((n % etapes.length) + etapes.length) % etapes.length;
+        const et = etapes[idx];
+        theater.dataset.stage = String(idx);
+        $('theater-step-pill').textContent = `Étape ${idx + 1} / ${etapes.length}`;
+        $('theater-act-pill').textContent = et.acte;
+        $('theater-zone-pill').textContent = et.zone;
+        $('scenario-narrative').innerHTML =
+          `<div class="nar-title"><strong>${idx + 1}. ${esc(et.titre)}</strong></div>` +
+          `<p>${esc(et.resume)}</p>` +
+          `<p class="nar-soc"><span class="badge ok">Blue Team</span> ${esc(et.soc)}</p>`;
+        cards.forEach((c, ci) => {
+          c.classList.toggle('is-active', ci === idx);
+          c.classList.toggle('is-past', ci < idx);
+        });
+      };
+
+      const majBoutonLecture = () => {
+        btnPlay.textContent = lecture ? '❚❚ Pause' : '▶ Lecture';
+        btnPlay.setAttribute('aria-pressed', String(lecture));
+        theater.classList.toggle('is-playing', lecture);
+      };
+
+      const demarrerLecture = () => {
+        arreterLecture();
+        if (!lecture) return;
+        scenarioTimer = setInterval(() => {
+          afficherEtape(idx + 1);
+        }, 3800);
+      };
+
+      $('btn-scene-prev').onclick = () => {
+        lecture = false; majBoutonLecture(); arreterLecture();
+        afficherEtape(idx - 1);
+      };
+      $('btn-scene-next').onclick = () => {
+        lecture = false; majBoutonLecture(); arreterLecture();
+        afficherEtape(idx + 1);
+      };
+      btnPlay.onclick = () => {
+        lecture = !lecture;
+        majBoutonLecture();
+        if (lecture) demarrerLecture();
+        else arreterLecture();
+      };
+      $('btn-scene-replay').onclick = () => {
+        afficherEtape(0);
+        lecture = !reduceMotion;
+        majBoutonLecture();
+        if (lecture) demarrerLecture();
+      };
+      cards.forEach((c, ci) => {
+        const choisir = () => {
+          lecture = false; majBoutonLecture(); arreterLecture();
+          afficherEtape(ci);
+        };
+        c.onclick = choisir;
+        c.onkeydown = (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); choisir(); }
+        };
+      });
+
+      afficherEtape(0);
+      majBoutonLecture();
+      if (lecture) demarrerLecture();
       if (!boite.open) boite.showModal();
     };
+    boite.addEventListener('close', arreterLecture);
+    boite.addEventListener('click', (ev) => { if (ev.target === boite) boite.close(); });
     if ($('btn-scenario')) $('btn-scenario').onclick = ouvrir;
     if ($('btn-scenario-start')) $('btn-scenario-start').onclick = ouvrir;
   }

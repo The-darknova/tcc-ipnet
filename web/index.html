@@ -76,7 +76,16 @@
 
   <aside class="col-term">
     <div class="card term-card">
-      <div class="card-head"><h2>Console d'analyse</h2><button class="btn ghost small" id="btn-term-clear" type="button">Effacer</button></div>
+      <div class="card-head">
+        <h2>Console d'analyse</h2>
+        <div class="term-tools">
+          <button class="btn ghost small" id="btn-term-smaller" type="button" aria-label="Réduire la police du terminal" title="Réduire la police">A−</button>
+          <button class="btn ghost small" id="btn-term-larger" type="button" aria-label="Agrandir la police du terminal" title="Agrandir la police">A+</button>
+          <button class="btn ghost small" id="btn-term-reader" type="button" title="Ouvrir la dernière sortie dans une vue large avec filtre et défilement horizontal">Vue lisible</button>
+          <button class="btn ghost small" id="btn-term-expand" type="button" aria-expanded="false">Agrandir</button>
+          <button class="btn ghost small" id="btn-term-clear" type="button">Effacer</button>
+        </div>
+      </div>
       <div id="term"></div>
     </div>
   </aside>
@@ -100,6 +109,28 @@
     <h2>Aide-mémoire</h2>
     <table class="cheat" id="cheat-table"></table>
     <button class="btn primary" value="close">Fermer</button>
+  </form>
+</dialog>
+
+<dialog id="term-reader" class="reader-dialog" aria-labelledby="reader-title">
+  <form method="dialog">
+    <div class="scenario-head">
+      <div>
+        <p class="eyebrow">Sortie terminal</p>
+        <h2 id="reader-title">Vue lisible de la sortie</h2>
+      </div>
+      <div class="row">
+        <select id="reader-select" aria-label="Choisir une commande récente"></select>
+        <button class="btn primary" value="close">Fermer</button>
+      </div>
+    </div>
+    <div class="reader-bar">
+      <input id="reader-filter" type="search" placeholder="Filtrer les lignes (ex. established, kubectl, create)…" autocomplete="off" spellcheck="false" aria-label="Filtrer les lignes">
+      <span id="reader-count" class="muted small mono"></span>
+      <button class="btn small" id="btn-reader-wrap" type="button" aria-pressed="false">Retour à la ligne</button>
+      <button class="btn small" id="btn-reader-copy" type="button">Copier</button>
+    </div>
+    <pre id="reader-pre" class="reader-pre"></pre>
   </form>
 </dialog>
 

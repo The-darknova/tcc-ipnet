@@ -55,3 +55,32 @@ func TestEvaluerAvecCLI(t *testing.T) {
 		t.Fatalf("la politique faible doit obtenir moins : faible=%d modèle=%d", res2.Points, res.Points)
 	}
 }
+
+func TestHeuristiqueEtCommentaires(t *testing.T) {
+	racine := trouverRacine(t)
+	contenu := filepath.Join(racine, "content")
+
+	// Commentaires seuls : aucun point
+	spoof := "# privileged hostPath ghcr.io/nordik-logistics validationFailureAction\n"
+	resSpoof := Evaluer("/chemin/inexistant/kyverno", contenu, spoof)
+	if resSpoof.Points != 0 {
+		t.Fatalf("les commentaires ne doivent rapporter aucun point, obtenu %d", resSpoof.Points)
+	}
+
+	// Modèle officiel : 180 points en mode heuristique
+	modele, err := os.ReadFile(filepath.Join(contenu, "policies", "template-kyverno.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resModele := Evaluer("/chemin/inexistant/kyverno", contenu, string(modele))
+	if resModele.Points != 180 || !resModele.Bloques["refuseRegistre"] {
+		t.Fatalf("score heuristique attendu 180 avec refuseRegistre=true, obtenu %d (%+v)", resModele.Points, resModele.Bloques)
+	}
+
+	// Autoriser le registre malveillant ne doit pas accorder refuseRegistre
+	avecMalveillant := string(modele) + "\n              image: \"ghcr.io/nordik-logistics/* | registry.nordik.internal/*\"\n"
+	resMal := Evaluer("/chemin/inexistant/kyverno", contenu, avecMalveillant)
+	if resMal.Bloques["refuseRegistre"] || resMal.Points >= resModele.Points {
+		t.Fatalf("le registre malveillant ne doit pas être accepté : %+v", resMal)
+	}
+}

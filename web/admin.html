@@ -25,8 +25,8 @@
   </div>
 </main>
 <script>
-const base = document.querySelector('base')?.href || location.pathname.replace(/\/admin\/?$/, '') || '';
-const bp = location.pathname.includes('/tcc-ipnet') ? '/tcc-ipnet' : (base.replace(/\/$/, '') || '');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bp = location.pathname.replace(/\/admin(?:\.html)?\/?$/, '').replace(/\/$/, '');
 async function api(chemin, opt={}) {
   const tok = document.getElementById('tok').value;
   const r = await fetch(bp + chemin, { ...opt, headers: { 'Content-Type':'application/json', 'X-Admin-Token': tok, ...(opt.headers||{}) } });
@@ -42,8 +42,13 @@ document.getElementById('btn-board').onclick = () => {
 document.getElementById('btn-lb').onclick = async () => {
   const liste = await api('/api/admin/leaderboard');
   const tb = document.getElementById('tbl');
+  if (!Array.isArray(liste)) {
+    tb.innerHTML = '';
+    afficher(liste);
+    return;
+  }
   tb.innerHTML = '<tr><th>#</th><th>Équipe</th><th>Points</th><th>Résilience</th><th>Terminé</th></tr>' +
-    (liste||[]).map((e,i)=>`<tr><td>${i+1}</td><td>${e.nom}</td><td>${e.points}</td><td>${e.resilience}</td><td>${e.termine?'✔':''}</td></tr>`).join('');
+    liste.map((e,i)=>`<tr><td>${i+1}</td><td>${esc(e.nom)}</td><td>${esc(e.points)}</td><td>${esc(e.resilience)}</td><td>${e.termine?'✔':''}</td></tr>`).join('');
   afficher(liste);
 };
 document.getElementById('btn-replay').onclick = async () => afficher(await api('/api/admin/replay', { method:'POST', body:'{}' }));

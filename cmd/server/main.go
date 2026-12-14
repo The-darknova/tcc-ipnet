@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/The-darknova/tcc-ipnet/internal/api"
@@ -23,9 +24,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	depot.ConfigurerLimites(cfg.MaxTeams, cfg.SessionTTL)
 	moteur, err := scoring.Charger(cfg.ContentDir)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if cfg.AdminToken == "changez-moi" {
+		log.Printf("AVERTISSEMENT : ADMIN_TOKEN utilise la valeur par défaut — définissez un jeton fort avant exposition")
+	}
+	if strings.HasSuffix(moteur.Bareme.Sel, "CHANGEZ-MOI") {
+		log.Printf("AVERTISSEMENT : le sel dans flags.json est une valeur d'exemple — exécutez tools/hash_flags.py --new-salt avant l'événement")
 	}
 	vol, err := volcache.Nouveau(cfg.ContentDir, cfg.VolReal, cfg.EvidenceFile, cfg.VolWorkers)
 	if err != nil {
@@ -37,6 +45,11 @@ func main() {
 	}
 	h := srv.Gestionnaire()
 	log.Printf("tcc-ipnet écoute sur %s (BASE_PATH=%q)", cfg.Listen, cfg.BasePath)
-	serveur := &http.Server{Addr: cfg.Listen, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	serveur := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	log.Fatal(serveur.ListenAndServe())
 }

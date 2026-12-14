@@ -66,10 +66,11 @@ func Charger(contentDir string) (*Moteur, error) {
 	return m, nil
 }
 
+var reEspaces = regexp.MustCompile(`\s+`)
+
 func Normaliser(s string) string {
 	s = strings.TrimSpace(strings.ToLower(s))
-	re := regexp.MustCompile(`\s+`)
-	return re.ReplaceAllString(s, " ")
+	return reEspaces.ReplaceAllString(s, " ")
 }
 
 func empreinte(sel, etape, reponse string) string {
@@ -105,16 +106,31 @@ func (m *Moteur) PointsEtape(indices, erreurs int) int {
 	return pts
 }
 
+// EtapeExiste vérifie qu'un identifiant d'étape figure dans le barème.
+func (m *Moteur) EtapeExiste(id string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	_, ok := m.Bareme.Etapes[id]
+	return ok
+}
+
 func (m *Moteur) ConfigPublique() map[string]any {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	// Seuls les IOC non sensibles nécessaires à l'affichage du ticket et de la 1re question.
+	iocsPublics := map[string]string{}
+	for _, cle := range []string{"ENTREPRISE", "HOTE", "UTILISATEUR", "PARENT"} {
+		if v, ok := m.Bareme.IOCs[cle]; ok {
+			iocsPublics[cle] = v
+		}
+	}
 	return map[string]any{
 		"titre":          m.Bareme.Parametres.Titre,
 		"projet":         m.Bareme.Parametres.Projet,
 		"dureeMinutes":   m.Bareme.Parametres.DureeMinutes,
 		"pointsParEtape": m.Bareme.Parametres.PointsParEtape,
 		"coutsIndices":   m.Bareme.Parametres.CoutsIndices,
-		"iocs":           m.Bareme.IOCs,
+		"iocs":           iocsPublics,
 		"empreintes":     m.Empreintes,
 		"etapes": func() map[string]any {
 			v := map[string]any{}
