@@ -11,7 +11,7 @@
   const tpl = (s, iocs) => String(s).replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, k) => esc(iocs[k] || _));
 
   let cfg = null, equipe = null, term = null, ws = null, fit = null, hudTimer = null;
-  let termResizeObs = null, scenarioTimer = null;
+  let termResizeObs = null, scenarioTimer = null, derniereReussite = null;
   const sorties = [];
   const PROMPT_TXT = 'analyste@tcc-ipnet:/evidence$ ';
   const stripAnsi = s => String(s).replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
@@ -70,10 +70,11 @@
       acte.etapes.forEach((etape, si) => {
         const st = equipe.etapes[etape.id] || { statut:'ouverte', indices:0, erreurs:0, points:0 };
         const accessible = toutesPrecedentesResolues(ai, si);
+        const justSolved = st.statut === 'resolue' && etape.id === derniereReussite;
         const el = document.createElement('section');
-        el.className = 'card step' + (st.statut==='resolue'?' solved':'') + (accessible && st.statut==='ouverte'?' current':'') + (!accessible?' locked':'');
+        el.className = 'card step' + (st.statut==='resolue'?' solved':'') + (justSolved?' just-solved':'') + (accessible && st.statut==='ouverte'?' current':'') + (!accessible?' locked':'');
         el.id = 'step-' + etape.id;
-        let badge = st.statut==='resolue' ? `<span class="badge ok">+${st.points} pts</span>` : (!accessible ? `<span class="badge">🔒</span>` : `<span class="badge">${cfg.pointsParEtape} pts</span>`);
+        let badge = st.statut==='resolue' ? `<span class="badge ok">✔ +${st.points} pts</span>` : (!accessible ? `<span class="badge">🔒</span>` : `<span class="badge">${cfg.pointsParEtape} pts</span>`);
         let html = `<div class="card-head"><span class="num">${ai+1}.${si+1}</span><h2>${etape.titre}</h2>${badge}</div>`;
         if (accessible) {
           html += `<p>${tpl(etape.question, cfg.iocs)}</p>`;
@@ -83,6 +84,7 @@
           const nbIndices = etape.nbIndices ?? (etape.indices || []).length;
           if (etape.auto) {
             html += `<p class="format muted">Validation automatique via le terminal ou les boutons de confinement / Kyverno.</p>`;
+            if (justSolved) html += `<div class="status-sign ok" role="status"><span class="sign-icon" aria-hidden="true">✔</span><span>Action validée ! <strong>+${st.points} pts</strong></span></div>`;
             if (st.statut === 'resolue' && explication) html += `<div class="explain"><strong>OK.</strong> ${tpl(explication, cfg.iocs)}</div>`;
           } else if (st.statut !== 'resolue') {
             html += `<p class="format">Format : ${etape.format}</p>
@@ -90,11 +92,12 @@
                 <input name="a" type="text" placeholder="${etape.placeholder}" spellcheck="false" autocomplete="off">
                 <button class="btn primary" type="submit">Valider</button>
               </form>
-              <div class="feedback" id="fb-${etape.id}"></div>`;
+              <div class="feedback" id="fb-${etape.id}" role="status" aria-live="polite"></div>`;
             for (let h=0; h<indicesDevoiles.length; h++) html += `<div class="hint-box"><div class="hl">Indice ${h+1}</div>${tpl(indicesDevoiles[h], cfg.iocs)}</div>`;
             if (st.indices < nbIndices)
               html += `<button class="btn hint small" type="button" data-hint="${etape.id}">💡 Indice (−${cfg.coutsIndices[st.indices] ?? 0} pts)</button>`;
           } else {
+            if (justSolved) html += `<div class="status-sign ok" role="status"><span class="sign-icon" aria-hidden="true">✔</span><span>Bonne réponse ! <strong>+${st.points} pts</strong></span></div>`;
             if (explication) html += `<div class="explain"><strong>Débrief.</strong> ${tpl(explication, cfg.iocs)}</div>`;
             if (attaque) html += `<div class="tags">${attaque.map(a=>`<span class="tag">${a[0]} · ${a[1]}</span>`).join('')}</div>`;
           }
@@ -401,23 +404,65 @@
     hudTimer = setInterval(() => { if (equipe && !equipe.finLe) majHud(); }, 1000);
   }
 
+  function afficherSigne(el, classe, icone, texte) {
+    if (!el) return;
+    el.className = 'feedback status-sign ' + classe;
+    el.innerHTML = `<span class="sign-icon" aria-hidden="true">${icone}</span><span>${esc(texte)}</span>`;
+    if (classe === 'bad') {
+      el.classList.remove('shake');
+      void el.offsetWidth;
+      el.classList.add('shake');
+    }
+  }
+
+  document.addEventListener('input', (e) => {
+    const inp = e.target.closest('.answer-form input');
+    if (inp) inp.classList.remove('invalid');
+  });
+
   document.addEventListener('submit', async (e) => {
     const f = e.target.closest('.answer-form');
     if (!f) return;
     e.preventDefault();
-    const etape = f.dataset.step, reponse = f.elements.a.value;
+    const etape = f.dataset.step;
+    const input = f.elements.a;
+    const btn = f.querySelector('button[type="submit"]');
+    const fb = $('fb-' + etape);
+    const reponse = input.value.trim();
+    if (!reponse) {
+      input.classList.add('invalid');
+      afficherSigne(fb, 'neutral', '!', 'Saisissez une réponse.');
+      input.focus();
+      return;
+    }
+    if (btn) btn.disabled = true;
     try {
       const res = await api('/api/answer', {
-        method:'POST', headers:{'Content-Type':'application/json'},
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: equipe.code, etape, reponse })
       });
       equipe = res.equipe;
-      if (!res.ok) {
-        const fb = $('fb-'+etape);
-        if (fb) { fb.className = 'feedback bad'; fb.textContent = 'Incorrect — réessayez.'; }
+      majHud();
+      if (res.ok) {
+        derniereReussite = etape;
+        afficherActes();
+        const suivant = document.querySelector('.step.current input[name="a"]');
+        if (suivant) suivant.focus();
+      } else {
+        derniereReussite = null;
+        input.classList.add('invalid');
+        const erreurs = (equipe && equipe.etapes && equipe.etapes[etape] && equipe.etapes[etape].erreurs) || 1;
+        afficherSigne(fb, 'bad', '✖', erreurs <= 2
+          ? `Incorrect — réessayez (essai ${erreurs}/2 gratuit).`
+          : `Incorrect — réessayez (${erreurs} erreurs, −5 pts par erreur supplémentaire).`);
+        input.focus();
+        input.select();
       }
-      majHud(); afficherActes();
-    } catch (err) { alert(err.message); }
+    } catch (err) {
+      afficherSigne(fb, 'bad', '✖', err.message);
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
   });
 
   document.addEventListener('click', async (e) => {
@@ -436,16 +481,17 @@
         });
         equipe = res.equipe;
         $('contain-fb').className = 'feedback ok';
-        $('contain-fb').textContent = 'Action validée : ' + res.auto;
+        $('contain-fb').textContent = '✔ Action validée : ' + res.auto;
         majHud(); afficherActes();
       } catch (err) {
         $('contain-fb').className = 'feedback bad';
-        $('contain-fb').textContent = err.message;
+        $('contain-fb').textContent = '✖ ' + err.message;
       }
     }
   });
 
   $('btn-policy').onclick = async () => {
+    $('policy-fb').className = 'feedback neutral';
     $('policy-fb').textContent = 'Évaluation…';
     try {
       const res = await api('/api/policy', {
@@ -453,14 +499,14 @@
         body: JSON.stringify({ code: equipe.code, yaml: $('policy-editor').value })
       });
       equipe = res.equipe;
-      $('policy-fb').className = 'feedback ok';
-      $('policy-fb').textContent = 'Points de résilience : ' + res.resultat.points + ' / 200';
+      $('policy-fb').className = res.resultat.points > 0 ? 'feedback ok' : 'feedback bad';
+      $('policy-fb').textContent = (res.resultat.points > 0 ? '✔ ' : '✖ ') + 'Points de résilience : ' + res.resultat.points + ' / 200';
       $('policy-out').hidden = false;
       $('policy-out').textContent = res.resultat.sortie || JSON.stringify(res.resultat.bloques, null, 2);
       majHud(); afficherActes();
     } catch (err) {
       $('policy-fb').className = 'feedback bad';
-      $('policy-fb').textContent = err.message;
+      $('policy-fb').textContent = '✖ ' + err.message;
     }
   };
 
@@ -531,7 +577,7 @@
     const maxMin = 12;
 
     const svg = `
-    <svg class="scene-svg" viewBox="0 0 880 390" role="img" aria-label="Architecture animée de l'incident en six étapes, du poste comptabilité au cluster Kubernetes et au blocage Kyverno">
+    <svg class="scene-svg" viewBox="0 0 960 430" role="img" aria-label="Architecture animée de l'incident en six étapes, du poste comptabilité au cluster Kubernetes et au blocage Kyverno">
       <defs>
         <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#38bdf8" />
@@ -552,171 +598,171 @@
 
       <!-- Trois zones architecturales -->
       <g class="zone zone-host">
-        <rect class="zone-box" x="18" y="16" width="250" height="358" rx="14" />
-        <text class="zone-title" x="34" y="38">POSTE COMPTA · ${hote}</text>
-        <text class="zone-sub" x="34" y="53">Windows · Capture RAM</text>
+        <rect class="zone-box" x="16" y="16" width="278" height="398" rx="14" />
+        <text class="zone-title" x="32" y="38">POSTE COMPTA · ${hote}</text>
+        <text class="zone-sub" x="32" y="54">Windows · Capture RAM</text>
       </g>
       <g class="zone zone-net">
-        <rect class="zone-box" x="306" y="16" width="258" height="358" rx="14" />
-        <text class="zone-title" x="322" y="38">RÉSEAU &amp; PASSERELLE</text>
-        <text class="zone-sub" x="322" y="53">Pare-feu NDR · C2 · Pivot</text>
+        <rect class="zone-box" x="341" y="16" width="278" height="398" rx="14" />
+        <text class="zone-title" x="357" y="38">RÉSEAU &amp; PASSERELLE</text>
+        <text class="zone-sub" x="357" y="54">Pare-feu NDR · C2 · Pivot</text>
       </g>
       <g class="zone zone-k8s">
-        <rect class="zone-box" x="602" y="16" width="260" height="358" rx="14" />
-        <text class="zone-title" x="618" y="38">CLUSTER KUBERNETES</text>
-        <text class="zone-sub" x="618" y="53">Namespace métier · Cloud</text>
+        <rect class="zone-box" x="666" y="16" width="278" height="398" rx="14" />
+        <text class="zone-title" x="682" y="38">CLUSTER KUBERNETES</text>
+        <text class="zone-sub" x="682" y="54">Namespace métier · Cloud</text>
       </g>
 
       <!-- Flux inter-zones (base + couche animée par étape) -->
       <!-- Etape 0 : Facture -> Arbre de processus -->
       <g class="flow flow-s0">
-        <path class="flow-trail" d="M 143 128 L 143 154" marker-end="url(#arr-muted)" />
-        <path class="flow-pulse flow-amber" d="M 143 128 L 143 154" marker-end="url(#arr-amber)" />
+        <path class="flow-trail" d="M 155 132 L 155 158" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-amber" d="M 155 132 L 155 158" marker-end="url(#arr-amber)" />
       </g>
 
       <!-- Etape 1 : Escalade interne / RAM Volatility -->
       <g class="flow flow-s1">
-        <path class="flow-trail" d="M 248 184 C 276 184, 276 226, 248 226" marker-end="url(#arr-muted)" />
-        <path class="flow-pulse flow-cyan" d="M 248 184 C 276 184, 276 226, 248 226" marker-end="url(#arr-cyan)" />
+        <path class="flow-trail" d="M 278 190 C 310 190, 310 236, 278 236" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-cyan" d="M 278 190 C 310 190, 310 236, 278 236" marker-end="url(#arr-cyan)" />
       </g>
 
       <!-- Etape 2 : Connexion sortante via NDR -> C2 et retour charge utile -->
       <g class="flow flow-s2">
-        <path class="flow-trail" d="M 250 188 C 296 188, 304 202, 344 202" marker-end="url(#arr-muted)" />
-        <path class="flow-trail" d="M 435 170 L 435 140" marker-end="url(#arr-muted)" />
-        <path class="flow-trail" d="M 326 102 C 284 102, 288 172, 250 172" marker-end="url(#arr-muted)" />
-        <path class="flow-pulse flow-red" d="M 250 188 C 296 188, 304 202, 344 202" marker-end="url(#arr-red)" />
-        <path class="flow-pulse flow-red" d="M 435 170 L 435 140" marker-end="url(#arr-red)" />
-        <path class="flow-pulse flow-amber" d="M 326 102 C 284 102, 288 172, 250 172" marker-end="url(#arr-amber)" />
+        <path class="flow-trail" d="M 278 202 C 320 202, 326 212, 357 212" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 480 174 L 480 144" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 357 104 C 314 104, 318 180, 278 180" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-red" d="M 278 202 C 320 202, 326 212, 357 212" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-red" d="M 480 174 L 480 144" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-amber" d="M 357 104 C 314 104, 318 180, 278 180" marker-end="url(#arr-amber)" />
       </g>
 
       <!-- Etape 3 : RAM expose le jeton -> Canal API -->
       <g class="flow flow-s3">
-        <path class="flow-trail" d="M 143 254 L 143 282" marker-end="url(#arr-muted)" />
-        <path class="flow-trail" d="M 250 316 L 326 316" marker-end="url(#arr-muted)" />
-        <path class="flow-pulse flow-cyan" d="M 143 254 L 143 282" marker-end="url(#arr-cyan)" />
-        <path class="flow-pulse flow-cyan" d="M 250 316 L 326 316" marker-end="url(#arr-cyan)" />
+        <path class="flow-trail" d="M 155 266 L 155 294" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 278 345 L 357 345" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-cyan" d="M 155 266 L 155 294" marker-end="url(#arr-cyan)" />
+        <path class="flow-pulse flow-cyan" d="M 278 345 L 357 345" marker-end="url(#arr-cyan)" />
       </g>
 
       <!-- Etape 4 : Pivot API -> Pod malveillant -> Secret -> Exfiltration -->
       <g class="flow flow-s4">
-        <path class="flow-trail" d="M 544 316 C 580 316, 578 228, 620 228" marker-end="url(#arr-muted)" />
-        <path class="flow-trail" d="M 732 264 L 732 284" marker-end="url(#arr-muted)" />
-        <path class="flow-trail" d="M 620 326 C 578 326, 580 116, 544 116" marker-end="url(#arr-muted)" />
-        <path class="flow-pulse flow-red" d="M 544 316 C 580 316, 578 228, 620 228" marker-end="url(#arr-red)" />
-        <path class="flow-pulse flow-red" d="M 732 264 L 732 284" marker-end="url(#arr-red)" />
-        <path class="flow-pulse flow-red" d="M 620 326 C 578 326, 580 116, 544 116" marker-end="url(#arr-red)" />
+        <path class="flow-trail" d="M 603 336 C 642 336, 640 250, 682 250" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 805 302 L 805 316" marker-end="url(#arr-muted)" />
+        <path class="flow-trail" d="M 682 362 C 638 362, 642 122, 603 122" marker-end="url(#arr-muted)" />
+        <path class="flow-pulse flow-red" d="M 603 336 C 642 336, 640 250, 682 250" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-red" d="M 805 302 L 805 316" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-red" d="M 682 362 C 638 362, 642 122, 603 122" marker-end="url(#arr-red)" />
       </g>
 
       <!-- Etape 5 : Rejeu attaque bloqué sur le bouclier Kyverno -->
       <g class="flow flow-s5">
-        <path class="flow-pulse flow-green" d="M 544 298 C 582 298, 576 92, 616 92" />
-        <path class="flow-bounce" d="M 616 92 C 594 92, 584 74, 570 58" marker-end="url(#arr-red)" />
+        <path class="flow-pulse flow-green" d="M 603 318 C 644 318, 638 98, 678 98" />
+        <path class="flow-bounce" d="M 678 98 C 654 98, 644 76, 630 60" marker-end="url(#arr-red)" />
         <g class="blocked-tag">
-          <rect x="546" y="42" width="64" height="20" rx="6" />
-          <text x="578" y="55" text-anchor="middle">BLOQUÉ</text>
+          <rect x="606" y="36" width="66" height="20" rx="6" />
+          <text x="639" y="49" text-anchor="middle">BLOQUÉ</text>
         </g>
       </g>
 
       <!-- Noeuds Zone 1 -->
       <g class="node node-phish">
-        <rect class="node-box" x="36" y="68" width="214" height="60" rx="10" />
-        <rect class="pill-box pill-amber" x="48" y="79" width="44" height="17" rx="5" />
-        <text class="pill-txt pill-amber" x="70" y="91" text-anchor="middle">DOCM</text>
-        <text class="node-title" x="100" y="91">Facture piégée</text>
-        <text class="node-sub" x="48" y="112">Ouverture (${user}) · macro simulée</text>
+        <rect class="node-box" x="32" y="68" width="246" height="64" rx="10" />
+        <rect class="pill-box pill-amber" x="44" y="80" width="44" height="18" rx="5" />
+        <text class="pill-txt pill-amber" x="66" y="92" text-anchor="middle">DOCM</text>
+        <text class="node-title" x="96" y="93">Facture piégée</text>
+        <text class="node-sub" x="44" y="116">Ouverture (${user}) · macro simulée</text>
       </g>
 
       <g class="node node-ram">
-        <rect class="node-box" x="36" y="154" width="214" height="100" rx="10" />
-        <rect class="pill-box pill-cyan" x="48" y="165" width="38" height="17" rx="5" />
-        <text class="pill-txt pill-cyan" x="67" y="177" text-anchor="middle">RAM</text>
-        <text class="node-title" x="94" y="177">Processus &amp; script</text>
-        <text class="node-sub" x="48" y="198">Interpréteur caché → charge utile</text>
-        <text class="node-sub" x="48" y="214">Dump mémoire capturé</text>
-        <rect class="vol-chip" x="48" y="226" width="138" height="20" rx="5" />
-        <text class="vol-chip-txt" x="117" y="240" text-anchor="middle">Volatility 3 · pstree / cmdline</text>
+        <rect class="node-box" x="32" y="158" width="246" height="108" rx="10" />
+        <rect class="pill-box pill-cyan" x="44" y="170" width="38" height="18" rx="5" />
+        <text class="pill-txt pill-cyan" x="63" y="182" text-anchor="middle">RAM</text>
+        <text class="node-title" x="90" y="183">Processus &amp; script</text>
+        <text class="node-sub" x="44" y="204">Interpréteur caché → charge utile</text>
+        <text class="node-sub" x="44" y="221">Dump mémoire capturé</text>
+        <rect class="vol-chip" x="44" y="233" width="222" height="22" rx="5" />
+        <text class="vol-chip-txt" x="155" y="248" text-anchor="middle">Volatility 3 · pstree / cmdline</text>
       </g>
 
       <g class="node node-token">
-        <rect class="node-box" x="36" y="282" width="214" height="72" rx="10" />
-        <rect class="pill-box pill-cyan" x="48" y="294" width="48" height="17" rx="5" />
-        <text class="pill-txt pill-cyan" x="72" y="306" text-anchor="middle">TOKEN</text>
-        <text class="node-title" x="104" y="306">Jeton cloud en RAM</text>
-        <text class="node-sub" x="48" y="326">Client kube actif + config exposée</text>
-        <text class="node-sub" x="48" y="341">Compte de service sur-privilégié</text>
+        <rect class="node-box" x="32" y="294" width="246" height="102" rx="10" />
+        <rect class="pill-box pill-cyan" x="44" y="306" width="48" height="18" rx="5" />
+        <text class="pill-txt pill-cyan" x="68" y="318" text-anchor="middle">TOKEN</text>
+        <text class="node-title" x="100" y="319">Jeton cloud en RAM</text>
+        <text class="node-sub" x="44" y="340">Client kube actif + config</text>
+        <text class="node-sub" x="44" y="357">Compte de service exposé</text>
         <g class="stamp-revoked">
-          <rect x="164" y="292" width="76" height="20" rx="5" />
-          <text x="202" y="305" text-anchor="middle">RÉVOQUÉ</text>
+          <rect x="190" y="366" width="76" height="20" rx="5" />
+          <text x="228" y="379" text-anchor="middle">RÉVOQUÉ</text>
         </g>
       </g>
 
       <!-- Noeuds Zone 2 -->
       <g class="node node-c2">
-        <rect class="node-box" x="326" y="68" width="218" height="72" rx="10" />
-        <rect class="pill-box pill-red" x="338" y="80" width="32" height="17" rx="5" />
-        <text class="pill-txt pill-red" x="354" y="92" text-anchor="middle">C2</text>
-        <text class="node-title" x="378" y="92">Serveur externe (C2)</text>
-        <text class="node-sub" x="338" y="112">Distribution binaire &amp; canal TCP</text>
-        <text class="node-sub" x="338" y="127">Collecte d'exfiltration</text>
+        <rect class="node-box" x="357" y="68" width="246" height="76" rx="10" />
+        <rect class="pill-box pill-red" x="369" y="80" width="34" height="18" rx="5" />
+        <text class="pill-txt pill-red" x="386" y="92" text-anchor="middle">C2</text>
+        <text class="node-title" x="411" y="93">Serveur externe (C2)</text>
+        <text class="node-sub" x="369" y="114">Distribution binaire &amp; canal TCP</text>
+        <text class="node-sub" x="369" y="131">Collecte d'exfiltration</text>
       </g>
 
       <g class="node node-ndr">
-        <circle class="ndr-ring" cx="435" cy="201" r="34" />
-        <rect class="node-box" x="344" y="170" width="182" height="62" rx="10" />
-        <rect class="pill-box pill-amber" x="356" y="181" width="38" height="17" rx="5" />
-        <text class="pill-txt pill-amber" x="375" y="193" text-anchor="middle">NDR</text>
-        <text class="node-title" x="402" y="193">Pare-feu réseau</text>
-        <text class="node-sub" x="356" y="214">Flux sortant anormal détecté</text>
+        <circle class="ndr-ring" cx="480" cy="211" r="34" />
+        <rect class="node-box" x="357" y="174" width="246" height="74" rx="10" />
+        <rect class="pill-box pill-amber" x="369" y="186" width="38" height="18" rx="5" />
+        <text class="pill-txt pill-amber" x="388" y="198" text-anchor="middle">NDR</text>
+        <text class="node-title" x="415" y="199">Pare-feu réseau</text>
+        <text class="node-sub" x="369" y="222">Flux sortant anormal détecté</text>
       </g>
 
       <g class="node node-pivot">
-        <rect class="node-box" x="326" y="282" width="218" height="72" rx="10" />
-        <rect class="pill-box pill-cyan" x="338" y="294" width="44" height="17" rx="5" />
-        <text class="pill-txt pill-cyan" x="360" y="306" text-anchor="middle">PIVOT</text>
-        <text class="node-title" x="390" y="306">API Cloud distante</text>
-        <text class="node-sub" x="338" y="326">Rebond du poste vers le cluster</text>
-        <text class="node-sub" x="338" y="341">Audit Kubernetes activé</text>
+        <rect class="node-box" x="357" y="294" width="246" height="102" rx="10" />
+        <rect class="pill-box pill-cyan" x="369" y="306" width="46" height="18" rx="5" />
+        <text class="pill-txt pill-cyan" x="392" y="318" text-anchor="middle">PIVOT</text>
+        <text class="node-title" x="423" y="319">API Cloud distante</text>
+        <text class="node-sub" x="369" y="340">Rebond du poste vers le cluster</text>
+        <text class="node-sub" x="369" y="357">Journal d'audit Kubernetes activé</text>
       </g>
 
       <!-- Noeuds Zone 3 -->
       <g class="node node-kyverno">
-        <rect class="node-box shield-box" x="620" y="68" width="224" height="46" rx="10" />
-        <rect class="pill-box pill-green" x="632" y="82" width="60" height="18" rx="5" />
-        <text class="pill-txt pill-green" x="662" y="94" text-anchor="middle">KYVERNO</text>
-        <text class="node-title" x="700" y="90">Admission Enforce</text>
-        <text class="node-sub" x="700" y="104">Privilèges · hostPath · registres</text>
+        <rect class="node-box shield-box" x="682" y="68" width="246" height="60" rx="10" />
+        <rect class="pill-box pill-green" x="694" y="79" width="60" height="18" rx="5" />
+        <text class="pill-txt pill-green" x="724" y="91" text-anchor="middle">KYVERNO</text>
+        <text class="node-title" x="762" y="92">Admission Enforce</text>
+        <text class="node-sub" x="694" y="114">Privilèges · hostPath · registres</text>
       </g>
 
       <g class="node node-goodpod">
-        <rect class="node-box" x="620" y="126" width="224" height="50" rx="10" />
-        <rect class="pill-box pill-green" x="632" y="137" width="32" height="17" rx="5" />
-        <text class="pill-txt pill-green" x="648" y="149" text-anchor="middle">OK</text>
-        <text class="node-title" x="672" y="149">Pod métier légitime</text>
-        <text class="node-sub" x="632" y="166">Registre approuvé · isolé</text>
+        <rect class="node-box" x="682" y="140" width="246" height="54" rx="10" />
+        <rect class="pill-box pill-green" x="694" y="150" width="32" height="17" rx="5" />
+        <text class="pill-txt pill-green" x="710" y="162" text-anchor="middle">OK</text>
+        <text class="node-title" x="734" y="162">Pod métier légitime</text>
+        <text class="node-sub" x="694" y="181">Registre approuvé · isolé</text>
       </g>
 
       <g class="node node-malpod">
-        <rect class="netpol-cage" x="614" y="186" width="236" height="82" rx="13" />
-        <rect class="node-box" x="620" y="192" width="224" height="70" rx="10" />
-        <rect class="pill-box pill-red" x="632" y="203" width="44" height="17" rx="5" />
-        <text class="pill-txt pill-red" x="654" y="215" text-anchor="middle">FALCO</text>
-        <text class="node-title" x="684" y="215">Workload illégitime</text>
-        <text class="node-sub" x="632" y="234">Privilégié · montage hôte /</text>
-        <text class="node-sub" x="632" y="249">Image hors registre approuvé</text>
+        <rect class="netpol-cage" x="676" y="202" width="258" height="106" rx="13" />
+        <rect class="node-box" x="682" y="208" width="246" height="94" rx="10" />
+        <rect class="pill-box pill-red" x="694" y="219" width="46" height="18" rx="5" />
+        <text class="pill-txt pill-red" x="717" y="231" text-anchor="middle">FALCO</text>
+        <text class="node-title" x="748" y="232">Workload illégitime</text>
+        <text class="node-sub" x="694" y="253">Privilégié · montage hôte /</text>
+        <text class="node-sub" x="694" y="270">Image hors registre approuvé</text>
         <g class="stamp-contained">
-          <rect x="752" y="199" width="84" height="20" rx="5" />
-          <text x="794" y="212" text-anchor="middle">CONFINÉ</text>
+          <rect x="832" y="274" width="84" height="20" rx="5" />
+          <text x="874" y="287" text-anchor="middle">CONFINÉ</text>
         </g>
       </g>
 
       <g class="node node-secret">
-        <rect class="node-box" x="620" y="284" width="224" height="70" rx="10" />
-        <rect class="pill-box pill-amber" x="632" y="296" width="54" height="17" rx="5" />
-        <text class="pill-txt pill-amber" x="659" y="308" text-anchor="middle">SECRET</text>
-        <text class="node-title" x="694" y="308">Secret applicatif</text>
-        <text class="node-sub" x="632" y="328">Lu via le pod compromis</text>
-        <text class="node-sub" x="632" y="343">Protégé après confinement</text>
+        <rect class="node-box" x="682" y="316" width="246" height="80" rx="10" />
+        <rect class="pill-box pill-amber" x="694" y="328" width="54" height="18" rx="5" />
+        <text class="pill-txt pill-amber" x="721" y="340" text-anchor="middle">SECRET</text>
+        <text class="node-title" x="756" y="341">Secret applicatif</text>
+        <text class="node-sub" x="694" y="362">Lu via le pod compromis</text>
+        <text class="node-sub" x="694" y="379">Protégé après confinement</text>
       </g>
     </svg>`;
 
