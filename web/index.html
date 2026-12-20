@@ -78,7 +78,12 @@
     <div class="card term-card">
       <div class="card-head">
         <h2>Console d'analyse</h2>
+        <span class="term-status" id="term-status" data-state="connecting" role="status" aria-live="polite">
+          <span class="term-dot" aria-hidden="true"></span>
+          <span id="term-status-txt">Connexion…</span>
+        </span>
         <div class="term-tools">
+          <button class="btn ghost small" id="btn-term-reconnect" type="button" hidden>Reconnecter</button>
           <button class="btn ghost small" id="btn-term-smaller" type="button" aria-label="Réduire la police du terminal" title="Réduire la police">A−</button>
           <button class="btn ghost small" id="btn-term-larger" type="button" aria-label="Agrandir la police du terminal" title="Agrandir la police">A+</button>
           <button class="btn ghost small" id="btn-term-reader" type="button" title="Ouvrir la dernière sortie dans une vue large avec filtre et défilement horizontal">Vue lisible</button>

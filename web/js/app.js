@@ -11,7 +11,7 @@
   const tpl = (s, iocs) => String(s).replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, k) => esc(iocs[k] || _));
 
   let cfg = null, equipe = null, term = null, ws = null, fit = null, hudTimer = null;
-  let termResizeObs = null, scenarioTimer = null, derniereReussite = null;
+  let termResizeObs = null, scenarioTimer = null, derniereReussite = null, fermerTerminal = null;
   const sorties = [];
   const PROMPT_TXT = 'analyste@tcc-ipnet:/evidence$ ';
   const stripAnsi = s => String(s).replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
@@ -200,6 +200,7 @@
   }
 
   function connecterTerminal() {
+    if (fermerTerminal) { fermerTerminal(); fermerTerminal = null; }
     const el = $('term');
     el.innerHTML = '';
     term = new Terminal({
@@ -233,41 +234,229 @@
     }
 
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}${bp}/api/ws?code=${encodeURIComponent(equipe.code)}`);
+    const WS_PING_MS = 25000;
+    const WS_PONG_TIMEOUT_MS = 15000;
+    const WS_BACKOFF_MAX_MS = 15000;
+
     let ligne = '';
     let derniereCmd = '';
     let tamponSortie = '';
     const cmdHistory = [];
     let histIdx = 0;
 
+    let pingTimer = null;
+    let pongTimer = null;
+    let reconnectTimer = null;
+    let reconnectAttempts = 0;
+    let aDejaConnecte = false;
+    let annonceCoupure = false;
+    let arretVolontaire = false;
+    let sessionInvalide = false;
+
+    const statusEl = $('term-status');
+    const statusTxt = $('term-status-txt');
+    const btnReconnect = $('btn-term-reconnect');
+
+    const majStatutTerm = (etat, libelle) => {
+      if (statusEl) statusEl.dataset.state = etat;
+      if (statusTxt) statusTxt.textContent = libelle;
+      if (btnReconnect) btnReconnect.hidden = (etat === 'connected' || etat === 'connecting' || sessionInvalide);
+    };
+
+    const arreterHeartbeat = () => {
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      if (pongTimer) { clearTimeout(pongTimer); pongTimer = null; }
+    };
+
+    const envoyerPing = () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send('[[PING]]');
+      } catch (_) {
+        try { ws.close(); } catch (__) {}
+        return;
+      }
+      if (!pongTimer) {
+        const cible = ws;
+        pongTimer = setTimeout(() => {
+          pongTimer = null;
+          if (ws === cible && cible.readyState === WebSocket.OPEN) {
+            cible.close(4000, 'ping timeout');
+          }
+        }, WS_PONG_TIMEOUT_MS);
+      }
+    };
+
+    const demarrerHeartbeat = () => {
+      arreterHeartbeat();
+      pingTimer = setInterval(envoyerPing, WS_PING_MS);
+    };
+
+    const planifierReconnexion = (immediat) => {
+      if (arretVolontaire || sessionInvalide) return;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      const baseDelay = immediat ? 0 : Math.min(WS_BACKOFF_MAX_MS, 1000 * Math.pow(2, Math.min(reconnectAttempts, 4)));
+      const delai = immediat ? 0 : Math.round(baseDelay * (0.85 + Math.random() * 0.3));
+      if (!immediat) reconnectAttempts++;
+      majStatutTerm('reconnecting', 'Reconnexion…');
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        ouvrirSocket(aDejaConnecte);
+      }, delai);
+    };
+
+    const ouvrirSocket = (estReconnexion) => {
+      if (arretVolontaire || sessionInvalide || !equipe) return;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+
+      majStatutTerm(estReconnexion ? 'reconnecting' : 'connecting', estReconnexion ? 'Reconnexion…' : 'Connexion…');
+      const suffixe = estReconnexion ? '&reconnect=1' : '';
+      const sock = new WebSocket(`${proto}://${location.host}${bp}/api/ws?code=${encodeURIComponent(equipe.code)}${suffixe}`);
+      ws = sock;
+      let ouvert = false;
+
+      sock.onopen = () => {
+        if (sock !== ws) return;
+        ouvert = true;
+        reconnectAttempts = 0;
+        majStatutTerm('connected', 'Connecté');
+        demarrerHeartbeat();
+        if (aDejaConnecte && annonceCoupure) {
+          term.write('\x1b[32m[reconnecté]\x1b[0m\r\n');
+          ligne = '';
+          tamponSortie = '';
+          derniereCmd = '';
+        }
+        annonceCoupure = false;
+        aDejaConnecte = true;
+      };
+
+      sock.onmessage = (ev) => {
+        if (sock !== ws) return;
+        if (pongTimer) { clearTimeout(pongTimer); pongTimer = null; }
+        if (ev.data === '[[PONG]]') return;
+        if (ev.data === '[[CLEAR]]') { term.clear(); tamponSortie = ''; return; }
+        term.write(ev.data.replace(/\n/g, '\r\n'));
+
+        const propre = stripAnsi(ev.data);
+        tamponSortie += propre;
+        if (tamponSortie.endsWith(PROMPT_TXT)) {
+          const corps = tamponSortie.slice(0, -PROMPT_TXT.length).replace(/^\n+|\n+$/g, '');
+          if (derniereCmd && corps) {
+            sorties.push({ cmd: derniereCmd, text: corps });
+            if (sorties.length > 10) sorties.shift();
+          }
+          tamponSortie = '';
+          derniereCmd = '';
+        }
+
+        if (ev.data.includes('✔ action IR validée')) {
+          rafraichirEquipe().catch(() => {});
+        }
+      };
+
+      sock.onerror = () => {};
+
+      sock.onclose = async () => {
+        if (sock !== ws) return;
+        ws = null;
+        arreterHeartbeat();
+        if (arretVolontaire) return;
+
+        if (!ouvert && equipe) {
+          try {
+            const r = await fetch(bp + '/api/team?code=' + encodeURIComponent(equipe.code));
+            if (arretVolontaire || ws !== null) return;
+            if (r.status === 404) {
+              sessionInvalide = true;
+              majStatutTerm('disconnected', 'Session expirée');
+              term.writeln('\r\n\x1b[31m[session expirée ou réinitialisée — rechargez la page pour rejoindre]\x1b[0m');
+              return;
+            }
+          } catch (_) {
+            if (arretVolontaire || ws !== null) return;
+          }
+        }
+
+        if (!annonceCoupure) {
+          annonceCoupure = true;
+          term.writeln('\r\n\x1b[33m[connexion interrompue — reconnexion automatique…]\x1b[0m');
+        }
+        planifierReconnexion(false);
+      };
+    };
+
+    const surVisibilite = () => {
+      if (document.visibilityState !== 'visible' || arretVolontaire || sessionInvalide) return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        envoyerPing();
+      } else if (!ws) {
+        planifierReconnexion(true);
+      }
+    };
+    const surEnLigne = () => {
+      if (arretVolontaire || sessionInvalide) return;
+      if (!ws) planifierReconnexion(true);
+      else if (ws.readyState === WebSocket.OPEN) envoyerPing();
+    };
+    document.addEventListener('visibilitychange', surVisibilite);
+    window.addEventListener('online', surEnLigne);
+
+    if (btnReconnect) {
+      btnReconnect.onclick = () => {
+        sessionInvalide = false;
+        reconnectAttempts = 0;
+        planifierReconnexion(true);
+        term.focus();
+      };
+    }
+
+    const colTerm = document.querySelector('.col-term');
+    const btnExpand = $('btn-term-expand');
+    const basculerAgrandissement = (forcer) => {
+      if (!colTerm || !btnExpand) return;
+      const actif = typeof forcer === 'boolean' ? forcer : !colTerm.classList.contains('term-expanded');
+      colTerm.classList.toggle('term-expanded', actif);
+      document.body.classList.toggle('has-term-expanded', actif);
+      btnExpand.textContent = actif ? 'Réduire' : 'Agrandir';
+      btnExpand.setAttribute('aria-expanded', String(actif));
+      requestAnimationFrame(ajuster);
+      term.focus();
+    };
+    const surKeydown = (ev) => {
+      if (ev.key === 'Escape' && colTerm && colTerm.classList.contains('term-expanded') && !document.querySelector('dialog[open]')) {
+        basculerAgrandissement(false);
+      }
+    };
+
+    fermerTerminal = () => {
+      arretVolontaire = true;
+      arreterHeartbeat();
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      document.removeEventListener('visibilitychange', surVisibilite);
+      document.removeEventListener('keydown', surKeydown);
+      window.removeEventListener('online', surEnLigne);
+      window.removeEventListener('resize', ajuster);
+      if (termResizeObs) { termResizeObs.disconnect(); termResizeObs = null; }
+      if (ws) { try { ws.close(1000, 'quit'); } catch (_) {} ws = null; }
+      if (term) { try { term.dispose(); } catch (_) {} term = null; }
+    };
+
+    ouvrirSocket(false);
+
     const remplacerLigne = (nouvelle) => {
       term.write('\b \b'.repeat(ligne.length) + nouvelle);
       ligne = nouvelle;
     };
 
-    ws.onmessage = (ev) => {
-      if (ev.data === '[[CLEAR]]') { term.clear(); tamponSortie = ''; return; }
-      term.write(ev.data.replace(/\n/g, '\r\n'));
-
-      const propre = stripAnsi(ev.data);
-      tamponSortie += propre;
-      if (tamponSortie.endsWith(PROMPT_TXT)) {
-        const corps = tamponSortie.slice(0, -PROMPT_TXT.length).replace(/^\n+|\n+$/g, '');
-        if (derniereCmd && corps) {
-          sorties.push({ cmd: derniereCmd, text: corps });
-          if (sorties.length > 10) sorties.shift();
-        }
-        tamponSortie = '';
-        derniereCmd = '';
-      }
-
-      if (ev.data.includes('✔ action IR validée')) {
-        rafraichirEquipe().catch(() => {});
-      }
-    };
-    ws.onclose = () => term.writeln('\r\n[déconnecté — rechargez la page]');
     const envoyer = (msg) => {
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(msg);
+      } else if (!arretVolontaire && !sessionInvalide) {
+        planifierReconnexion(true);
+      }
     };
     term.onData(donnees => {
       if (donnees === '\x1b[A') {
@@ -324,24 +513,8 @@
       term.options.fontSize = Math.min(18, (term.options.fontSize || 13) + 1);
       ajuster(); term.focus();
     };
-    const colTerm = document.querySelector('.col-term');
-    const btnExpand = $('btn-term-expand');
-    const basculerAgrandissement = (forcer) => {
-      if (!colTerm || !btnExpand) return;
-      const actif = typeof forcer === 'boolean' ? forcer : !colTerm.classList.contains('term-expanded');
-      colTerm.classList.toggle('term-expanded', actif);
-      document.body.classList.toggle('has-term-expanded', actif);
-      btnExpand.textContent = actif ? 'Réduire' : 'Agrandir';
-      btnExpand.setAttribute('aria-expanded', String(actif));
-      requestAnimationFrame(ajuster);
-      term.focus();
-    };
     if (btnExpand) btnExpand.onclick = () => basculerAgrandissement();
-    document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && colTerm && colTerm.classList.contains('term-expanded') && !document.querySelector('dialog[open]')) {
-        basculerAgrandissement(false);
-      }
-    });
+    document.addEventListener('keydown', surKeydown);
     brancherLecteur();
     if ($('btn-term-reader')) $('btn-term-reader').onclick = () => {
       const dlg = $('term-reader');
@@ -908,6 +1081,7 @@
   }
 
   $('btn-reset').onclick = () => {
+    if (fermerTerminal) { fermerTerminal(); fermerTerminal = null; }
     localStorage.removeItem('tcc-ipnet-team');
     location.href = bp + '/';
   };

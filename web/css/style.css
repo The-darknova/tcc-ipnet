@@ -145,6 +145,24 @@ textarea#policy-editor {
 }
 pre.out { background:#0b1320; border:1px solid var(--line); border-radius:8px; padding:.7rem; max-height:220px; overflow:auto; font-size:.78rem; white-space:pre-wrap; }
 .term-tools { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; }
+.term-status {
+  display: inline-flex; align-items: center; gap: .4rem;
+  font-family: var(--mono); font-size: .74rem; letter-spacing: .04em;
+  padding: .16rem .55rem; border-radius: 99px;
+  border: 1px solid var(--line); color: var(--muted); background: #0b1320;
+}
+.term-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.term-status[data-state="connected"] { color: var(--ok); border-color: #19e3a155; }
+.term-status[data-state="connected"] .term-dot { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.term-status[data-state="connecting"],
+.term-status[data-state="reconnecting"] { color: var(--warn); border-color: #fbbf2455; }
+.term-status[data-state="connecting"] .term-dot,
+.term-status[data-state="reconnecting"] .term-dot { background: var(--warn); animation: pulse 1.2s infinite; }
+.term-status[data-state="disconnected"] { color: var(--bad); border-color: #ff5c6c55; }
+.term-status[data-state="disconnected"] .term-dot { background: var(--bad); }
+@media (prefers-reduced-motion: reduce) {
+  .term-status .term-dot { animation: none; }
+}
 #term { height: min(72vh, 660px); background: #070c13; border-radius: 6px; border: 1px solid var(--line); padding: 6px; }
 #term .xterm-viewport { scrollbar-width: thin; scrollbar-color: #29405a #070c13; }
 .col-term.term-expanded { position: fixed; inset: 4.1rem 1rem 1rem 1rem; z-index: 40; }

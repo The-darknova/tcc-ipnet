@@ -13,6 +13,7 @@ type Config struct {
 	BasePath     string // ex. /tcc-ipnet  (sans slash final, "" = racine)
 	DataDir      string
 	ContentDir   string
+	WebDir       string
 	AdminToken   string
 	KyvernoBin   string
 	SessionTTL   time.Duration
@@ -28,6 +29,7 @@ func Charger() Config {
 		BasePath:     strings.TrimRight(variable("BASE_PATH", "/tcc-ipnet"), "/"),
 		DataDir:      variable("DATA_DIR", "/data"),
 		ContentDir:   variable("CONTENT_DIR", "content"),
+		WebDir:       variable("WEB_DIR", "web"),
 		AdminToken:   variable("ADMIN_TOKEN", "changez-moi"),
 		KyvernoBin:   variable("KYVERNO_BIN", "kyverno"),
 		SessionTTL:   time.Duration(variableEntiere("SESSION_TTL_HOURS", 12)) * time.Hour,

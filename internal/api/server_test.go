@@ -340,3 +340,260 @@ func TestWebSocketTerminal(t *testing.T) {
 		t.Fatalf("état final invalide : pol=%q netpol=%v", eMaj.PolitiqueYaml, eMaj.Confinement.NetpolAppliquee)
 	}
 }
+
+func TestWebSocketKeepaliveEtReconnexion(t *testing.T) {
+	srv, ts := nouveauServeurTest(t)
+	srv.wsPingPeriod = 30 * time.Millisecond
+	srv.wsPongWait = 120 * time.Millisecond
+	srv.wsWriteWait = 2 * time.Second
+
+	base := ts.URL + "/tcc-ipnet"
+	_, eq := postJSON(t, base+"/api/join", map[string]string{"code": srv.Depot.Code(), "nom": "KeepaliveBot"})
+	session := eq["code"].(string)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/tcc-ipnet/api/ws?code=" + session
+
+	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial WS : %v", err)
+	}
+	pingsRecus := 0
+	defaultPing := c.PingHandler()
+	c.SetPingHandler(func(appData string) error {
+		pingsRecus++
+		return defaultPing(appData)
+	})
+
+	// Bannière initiale sur la première connexion
+	_, banniere, err := c.ReadMessage()
+	if err != nil || !strings.Contains(string(banniere), "tcc-ipnet") {
+		t.Fatalf("bannière attendue : err=%v msg=%q", err, string(banniere))
+	}
+
+	// Le client répond aux Pings du serveur pendant plus longtemps que wsPongWait
+	// en échangeant des [[PING]] applicatifs : la connexion doit rester active.
+	fin := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(fin) {
+		if err := c.WriteMessage(websocket.TextMessage, []byte("[[PING]]")); err != nil {
+			t.Fatalf("écriture [[PING]] : %v", err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, msg, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("lecture [[PONG]] : %v", err)
+		}
+		if string(msg) != "[[PONG]]" {
+			t.Fatalf("attendu [[PONG]], obtenu %q", string(msg))
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if pingsRecus == 0 {
+		t.Fatal("aucun Ping WebSocket reçu du serveur pendant la période d'inactivité")
+	}
+
+	// [[PING]] pendant un heredoc ne doit pas polluer le fichier créé
+	_ = c.WriteMessage(websocket.TextMessage, []byte("cat > keep.yaml <<'EOF'"))
+	if _, _, err := c.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.WriteMessage(websocket.TextMessage, []byte("ligne-1"))
+	_ = c.WriteMessage(websocket.TextMessage, []byte("[[PING]]"))
+	_, pong, err := c.ReadMessage()
+	if err != nil || string(pong) != "[[PONG]]" {
+		t.Fatalf("[[PONG]] attendu en heredoc : err=%v msg=%q", err, string(pong))
+	}
+	_ = c.WriteMessage(websocket.TextMessage, []byte("ligne-2"))
+	_ = c.WriteMessage(websocket.TextMessage, []byte("EOF"))
+	if _, msg, err := c.ReadMessage(); err != nil || !strings.Contains(string(msg), "keep.yaml") {
+		t.Fatalf("écriture keep.yaml : err=%v msg=%q", err, string(msg))
+	}
+	c.Close()
+
+	// Reconnexion avec reconnect=1 : pas de bannière répétée, mais fichiers virtuels préservés
+	c2, _, err := websocket.DefaultDialer.Dial(wsURL+"&reconnect=1", nil)
+	if err != nil {
+		t.Fatalf("dial reconnect : %v", err)
+	}
+	defer c2.Close()
+
+	_, invite, err := c2.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(invite), "commandes restreintes") {
+		t.Fatalf("la reconnexion ne doit pas renvoyer la bannière : %q", string(invite))
+	}
+	if !strings.Contains(string(invite), "analyste@tcc-ipnet:/evidence$") {
+		t.Fatalf("invite attendue à la reconnexion, obtenu %q", string(invite))
+	}
+
+	_ = c2.WriteMessage(websocket.TextMessage, []byte("cat keep.yaml"))
+	_, contenu, err := c2.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contenu), "ligne-1\nligne-2\n") || strings.Contains(string(contenu), "[[PING]]") {
+		t.Fatalf("contenu keep.yaml inattendu après reconnexion : %q", string(contenu))
+	}
+
+	// Après réinitialisation admin, un [[PING]] sur l'ancienne session doit fermer le WS
+	reqReset, _ := http.NewRequest(http.MethodPost, base+"/api/admin/reset", strings.NewReader("{}"))
+	reqReset.Header.Set("X-Admin-Token", "admin-test")
+	respReset, err := http.DefaultClient.Do(reqReset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respReset.Body.Close()
+	if respReset.StatusCode != http.StatusOK {
+		t.Fatalf("reset status=%d", respReset.StatusCode)
+	}
+	_ = c2.WriteMessage(websocket.TextMessage, []byte("[[PING]]"))
+	_ = c2.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, _, err := c2.ReadMessage(); err == nil {
+		t.Fatal("le WS d'une session réinitialisée devait se fermer sur [[PING]]")
+	}
+}
+
+func TestWebSocketDeconnexionClientMuet(t *testing.T) {
+	srv, ts := nouveauServeurTest(t)
+	srv.wsPingPeriod = 25 * time.Millisecond
+	srv.wsPongWait = 80 * time.Millisecond
+	srv.wsWriteWait = 2 * time.Second
+
+	base := ts.URL + "/tcc-ipnet"
+	_, eq := postJSON(t, base+"/api/join", map[string]string{"code": srv.Depot.Code(), "nom": "SilentBot"})
+	session := eq["code"].(string)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/tcc-ipnet/api/ws?code=" + session
+
+	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial WS : %v", err)
+	}
+	defer c.Close()
+
+	// Simule un client qui ne répond plus aux Pings (connexion fantôme)
+	c.SetPingHandler(func(string) error { return nil })
+
+	// Lit la bannière initiale
+	if _, _, err := c.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Le serveur doit couper la connexion après wsPongWait sans Pong
+	_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, _, err := c.ReadMessage(); err == nil {
+		t.Fatal("le serveur devait fermer une connexion sans réponse Pong")
+	}
+}
+
+func TestAssetsHachesEtEnTetesCache(t *testing.T) {
+	srv, ts := nouveauServeurTest(t)
+	base := ts.URL + "/tcc-ipnet"
+
+	// Vérifie que toutes les pages HTML réécrivent leurs assets et désactivent le cache CDN
+	for _, route := range []string{"/", "/admin", "/admin/", "/dashboard", "/dashboard/"} {
+		resp, err := http.Get(base + route)
+		if err != nil {
+			t.Fatalf("GET %s : %v", route, err)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s : status=%d", route, resp.StatusCode)
+		}
+		if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+			t.Fatalf("GET %s : Cache-Control=%q doit contenir no-store", route, cc)
+		}
+		if cf := resp.Header.Get("Cloudflare-CDN-Cache-Control"); cf != "no-store" {
+			t.Fatalf("GET %s : Cloudflare-CDN-Cache-Control=%q attendu no-store", route, cf)
+		}
+		html := buf.String()
+		if strings.Contains(html, `href="css/style.css"`) || strings.Contains(html, `src="js/app.js"`) {
+			t.Fatalf("GET %s : référence non hachée restante dans le HTML", route)
+		}
+		styleHache := "/tcc-ipnet/" + srv.assets.hacheDe["css/style.css"]
+		if !strings.Contains(html, `href="`+styleHache+`"`) {
+			t.Fatalf("GET %s : attendu %q dans le HTML", route, styleHache)
+		}
+		if route == "/" {
+			for _, orig := range []string{"js/app.js", "vendor/xterm.css", "vendor/xterm.js", "vendor/xterm-addon-fit.js"} {
+				hache := "/tcc-ipnet/" + srv.assets.hacheDe[orig]
+				if !strings.Contains(html, hache) {
+					t.Fatalf("GET / : asset haché manquant pour %s (%s)", orig, hache)
+				}
+			}
+		}
+	}
+
+	// Vérifie chaque asset haché : 200, Cache-Control immutable, ETag + 304
+	for orig, hache := range srv.assets.hacheDe {
+		u := base + "/" + hache
+		resp, err := http.Get(u)
+		if err != nil {
+			t.Fatalf("GET %s : %v", u, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s (%s) : status=%d", u, orig, resp.StatusCode)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+			t.Fatalf("GET %s : Cache-Control=%q", u, cc)
+		}
+		etag := resp.Header.Get("ETag")
+		if etag == "" {
+			t.Fatalf("GET %s : ETag manquant", u)
+		}
+		req, _ := http.NewRequest(http.MethodGet, u, nil)
+		req.Header.Set("If-None-Match", etag)
+		r304, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r304.Body.Close()
+		if r304.StatusCode != http.StatusNotModified {
+			t.Fatalf("GET %s If-None-Match : attendu 304, obtenu %d", u, r304.StatusCode)
+		}
+	}
+
+	// Un chemin non haché reste accessible sans cache CDN long
+	respOrig, err := http.Get(base + "/js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	respOrig.Body.Close()
+	if respOrig.StatusCode != http.StatusOK || respOrig.Header.Get("Cloudflare-CDN-Cache-Control") != "no-store" {
+		t.Fatalf("fallback /js/app.js : status=%d cf=%q", respOrig.StatusCode, respOrig.Header.Get("Cloudflare-CDN-Cache-Control"))
+	}
+
+	// Un hash inconnu retourne 404 sans mise en cache
+	resp404, err := http.Get(base + "/js/app.000000000000.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp404.Body.Close()
+	if resp404.StatusCode != http.StatusNotFound || resp404.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("hash invalide : status=%d cc=%q", resp404.StatusCode, resp404.Header.Get("Cache-Control"))
+	}
+
+	// Modifier le contenu d'un fichier doit produire un nouveau nom haché (bypass Cloudflare)
+	tmpWeb := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmpWeb, "js"), 0o755)
+	_ = os.WriteFile(filepath.Join(tmpWeb, "index.html"), []byte(`<script src="js/app.js"></script>`), 0o644)
+	_ = os.WriteFile(filepath.Join(tmpWeb, "js", "app.js"), []byte(`console.log("v1");`), 0o644)
+	cat1, err := chargerCatalogueAssets(tmpWeb, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(tmpWeb, "js", "app.js"), []byte(`console.log("v2");`), 0o644)
+	cat2, err := chargerCatalogueAssets(tmpWeb, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat1.hacheDe["js/app.js"] == cat2.hacheDe["js/app.js"] {
+		t.Fatalf("le hash devait changer après modification : %q", cat1.hacheDe["js/app.js"])
+	}
+	if !strings.Contains(string(cat2.pagesHTML["index.html"]), `src="/`+cat2.hacheDe["js/app.js"]+`"`) {
+		t.Fatalf("HTML racine mal réécrit : %q", string(cat2.pagesHTML["index.html"]))
+	}
+}

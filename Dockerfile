@@ -28,6 +28,7 @@ ENV LISTEN=:8080 \
     BASE_PATH=/tcc-ipnet \
     DATA_DIR=/data \
     CONTENT_DIR=/app/content \
+    WEB_DIR=/app/web \
     KYVERNO_BIN=/app/kyverno \
     MAX_TEAMS=20 \
     ADMIN_TOKEN=changez-moi

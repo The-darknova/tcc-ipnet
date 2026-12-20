@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/The-darknova/tcc-ipnet/internal/config"
@@ -21,8 +22,11 @@ import (
 )
 
 const (
-	maxCorpsJSONBytes = 256 * 1024
-	maxWSMessageBytes = 64 * 1024
+	maxCorpsJSONBytes  = 256 * 1024
+	maxWSMessageBytes  = 64 * 1024
+	wsPingPeriodDefaut = 25 * time.Second
+	wsPongWaitDefaut   = 70 * time.Second
+	wsWriteWaitDefaut  = 10 * time.Second
 )
 
 // ContenuSteps reflète la structure complète de content/steps.json côté serveur.
@@ -101,7 +105,15 @@ type Serveur struct {
 	Etapes          ContenuSteps
 	EtapesPublique  contenuPublic
 	ModelePolitique string
+	assets          *catalogueAssets
 	upgrader        websocket.Upgrader
+
+	wsPingPeriod time.Duration
+	wsPongWait   time.Duration
+	wsWriteWait  time.Duration
+
+	stockagesMu sync.Mutex
+	stockages   map[string]*terminal.StockageFichiers
 }
 
 func Nouveau(cfg config.Config, depot *state.Depot, moteur *scoring.Moteur, vol *volcache.Cache) (*Serveur, error) {
@@ -114,11 +126,21 @@ func Nouveau(cfg config.Config, depot *state.Depot, moteur *scoring.Moteur, vol 
 		return nil, err
 	}
 	modele, _ := os.ReadFile(filepath.Join(cfg.ContentDir, "policies", "template-kyverno.yaml"))
+	racineWeb := resoudreDossierWeb(cfg.WebDir, cfg.ContentDir)
+	assets, err := chargerCatalogueAssets(racineWeb, cfg.BasePath)
+	if err != nil {
+		return nil, err
+	}
 	return &Serveur{
 		Cfg: cfg, Depot: depot, Moteur: moteur, Vol: vol,
 		Etapes:          etapes,
 		EtapesPublique:  construireContenuPublic(etapes),
 		ModelePolitique: string(modele),
+		assets:          assets,
+		wsPingPeriod:    wsPingPeriodDefaut,
+		wsPongWait:      wsPongWaitDefaut,
+		wsWriteWait:     wsWriteWaitDefaut,
+		stockages:       map[string]*terminal.StockageFichiers{},
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				orig := r.Header.Get("Origin")
@@ -133,6 +155,26 @@ func Nouveau(cfg config.Config, depot *state.Depot, moteur *scoring.Moteur, vol 
 			},
 		},
 	}, nil
+}
+
+func (s *Serveur) stockageEquipe(code string) *terminal.StockageFichiers {
+	s.stockagesMu.Lock()
+	defer s.stockagesMu.Unlock()
+	if s.stockages == nil {
+		s.stockages = map[string]*terminal.StockageFichiers{}
+	}
+	st, ok := s.stockages[code]
+	if !ok {
+		st = terminal.NouveauStockageFichiers()
+		s.stockages[code] = st
+	}
+	return st
+}
+
+func (s *Serveur) viderStockages() {
+	s.stockagesMu.Lock()
+	s.stockages = map[string]*terminal.StockageFichiers{}
+	s.stockagesMu.Unlock()
 }
 
 func construireContenuPublic(src ContenuSteps) contenuPublic {
@@ -240,26 +282,10 @@ func (s *Serveur) Gestionnaire() http.Handler {
 	mux.HandleFunc(api("/api/admin/replay"), s.administrateur(s.gererAdminRejeu))
 	mux.HandleFunc(api("/api/admin/leaderboard"), s.administrateur(s.gererClassement))
 
-	// fichiers statiques
-	racineWeb := "web"
-	fs := http.FileServer(http.Dir(racineWeb))
+	// fichiers statiques (ressources hachées + cache immuable, HTML sans cache CDN)
 	mux.HandleFunc(base+"/", func(w http.ResponseWriter, r *http.Request) {
 		chemin := strings.TrimPrefix(r.URL.Path, base)
-		if chemin == "" || chemin == "/" {
-			http.ServeFile(w, r, filepath.Join(racineWeb, "index.html"))
-			return
-		}
-		// page d'administration
-		if chemin == "/admin" || chemin == "/admin/" {
-			http.ServeFile(w, r, filepath.Join(racineWeb, "admin.html"))
-			return
-		}
-		if chemin == "/dashboard" || chemin == "/dashboard/" {
-			http.ServeFile(w, r, filepath.Join(racineWeb, "dashboard.html"))
-			return
-		}
-		r.URL.Path = chemin
-		fs.ServeHTTP(w, r)
+		s.assets.servir(w, r, chemin)
 	})
 	if base != "" {
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -271,6 +297,9 @@ func (s *Serveur) Gestionnaire() http.Handler {
 
 func (s *Serveur) json(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("CDN-Cache-Control", "no-store")
+	w.Header().Set("Cloudflare-CDN-Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -593,6 +622,7 @@ func (s *Serveur) administrateur(suivant http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jeton := r.Header.Get("X-Admin-Token")
 		if s.Cfg.AdminToken == "" || subtle.ConstantTimeCompare([]byte(jeton), []byte(s.Cfg.AdminToken)) != 1 {
+			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "interdit", http.StatusForbidden)
 			return
 		}
@@ -612,6 +642,7 @@ func (s *Serveur) gererAdminReinit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Depot.ReinitialiserTout()
+	s.viderStockages()
 	s.json(w, 200, map[string]any{"ok": true, "code": s.Depot.Code()})
 }
 
@@ -638,7 +669,9 @@ func (s *Serveur) gererAdminRejeu(w http.ResponseWriter, r *http.Request) {
 
 func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
-	if _, err := s.Depot.Obtenir(code); err != nil {
+	eq, err := s.Depot.Obtenir(code)
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "équipe inconnue", 404)
 		return
 	}
@@ -647,9 +680,60 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+
+	pingPeriod := s.wsPingPeriod
+	if pingPeriod <= 0 {
+		pingPeriod = wsPingPeriodDefaut
+	}
+	pongWait := s.wsPongWait
+	if pongWait <= 0 {
+		pongWait = wsPongWaitDefaut
+	}
+	writeWait := s.wsWriteWait
+	if writeWait <= 0 {
+		writeWait = wsWriteWaitDefaut
+	}
+
 	conn.SetReadLimit(maxWSMessageBytes)
-	sh := terminal.NouveauShell(code, s.Cfg.ContentDir, s.Vol, s.Depot)
-	_ = conn.WriteMessage(websocket.TextMessage, []byte(sh.Banniere()+sh.Invite()))
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
+
+	var writeMu sync.Mutex
+	ecrire := func(msgType int, data []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+		return conn.WriteMessage(msgType, data)
+	}
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(pingPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := ecrire(websocket.PingMessage, nil); err != nil {
+					_ = conn.Close()
+					return
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	sh := terminal.NouveauShellAvecStockage(eq.Code, s.Cfg.ContentDir, s.Vol, s.Depot, s.stockageEquipe(eq.Code))
+	accueil := sh.Banniere() + sh.Invite()
+	if r.URL.Query().Get("reconnect") == "1" {
+		accueil = sh.Invite()
+	}
+	if err := ecrire(websocket.TextMessage, []byte(accueil)); err != nil {
+		return
+	}
 
 	heredoc := false
 	var heredocName, heredocBuf string
@@ -659,6 +743,16 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+		if string(msg) == "[[PING]]" {
+			if _, err := s.Depot.Obtenir(eq.Code); err != nil {
+				return
+			}
+			if err := ecrire(websocket.TextMessage, []byte("[[PONG]]")); err != nil {
+				return
+			}
+			continue
+		}
 		ligne := strings.TrimRight(string(msg), "\r\n")
 		if heredoc {
 			if ligne == "EOF" {
@@ -666,16 +760,22 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 				errWrite := sh.EcrireFichier(heredocName, heredocBuf)
 				heredocBuf = ""
 				if errWrite != nil {
-					_ = conn.WriteMessage(websocket.TextMessage, []byte(errWrite.Error()+"\n"+sh.Invite()))
+					if err := ecrire(websocket.TextMessage, []byte(errWrite.Error()+"\n"+sh.Invite())); err != nil {
+						return
+					}
 					continue
 				}
-				_ = conn.WriteMessage(websocket.TextMessage, []byte("fichier écrit : "+heredocName+"\n"+sh.Invite()))
+				if err := ecrire(websocket.TextMessage, []byte("fichier écrit : "+heredocName+"\n"+sh.Invite())); err != nil {
+					return
+				}
 				continue
 			}
 			if len(heredocBuf)+len(ligne)+1 > maxWSMessageBytes {
 				heredoc = false
 				heredocBuf = ""
-				_ = conn.WriteMessage(websocket.TextMessage, []byte("fichier trop volumineux (max 64 Ko)\n"+sh.Invite()))
+				if err := ecrire(websocket.TextMessage, []byte("fichier trop volumineux (max 64 Ko)\n"+sh.Invite())); err != nil {
+					return
+				}
 				continue
 			}
 			heredocBuf += ligne + "\n"
@@ -683,8 +783,12 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 		}
 		out, autos, err := sh.Executer(ligne)
 		if out == "[[CLEAR]]" {
-			_ = conn.WriteMessage(websocket.TextMessage, []byte("[[CLEAR]]"))
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(sh.Invite()))
+			if err := ecrire(websocket.TextMessage, []byte("[[CLEAR]]")); err != nil {
+				return
+			}
+			if err := ecrire(websocket.TextMessage, []byte(sh.Invite())); err != nil {
+				return
+			}
 			continue
 		}
 		if strings.HasPrefix(out, "[[HEREDOC]]") {
@@ -701,15 +805,19 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			heredoc, heredocBuf = true, ""
-			_ = conn.WriteMessage(websocket.TextMessage, []byte("… collez le YAML puis une ligne EOF\n"))
+			if err := ecrire(websocket.TextMessage, []byte("… collez le YAML puis une ligne EOF\n")); err != nil {
+				return
+			}
 			continue
 		}
 		if err != nil {
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(err.Error()+"\n"+sh.Invite()))
+			if err := ecrire(websocket.TextMessage, []byte(err.Error()+"\n"+sh.Invite())); err != nil {
+				return
+			}
 			continue
 		}
 		if len(autos) > 0 {
-			_, _ = s.Depot.MettreAJour(code, func(eq *state.Equipe) error {
+			_, _ = s.Depot.MettreAJour(eq.Code, func(eq *state.Equipe) error {
 				for _, a := range autos {
 					s.marquerAuto(eq, a)
 				}
@@ -718,6 +826,8 @@ func (s *Serveur) gererWS(w http.ResponseWriter, r *http.Request) {
 			})
 			out += "\n✔ action IR validée : " + strings.Join(autos, ", ") + "\n"
 		}
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(out+sh.Invite()))
+		if err := ecrire(websocket.TextMessage, []byte(out+sh.Invite())); err != nil {
+			return
+		}
 	}
 }

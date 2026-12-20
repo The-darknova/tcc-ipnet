@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,21 +19,73 @@ import (
 
 var reANSI = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
+// StockageFichiers conserve les fichiers virtuels d'une équipe (netpol.yaml…)
+// entre deux connexions WebSocket afin qu'une reconnexion reste transparente.
+type StockageFichiers struct {
+	mu       sync.Mutex
+	fichiers map[string]string
+}
+
+func NouveauStockageFichiers() *StockageFichiers {
+	return &StockageFichiers{fichiers: map[string]string{}}
+}
+
+func (st *StockageFichiers) Ecrire(nom, contenu string) error {
+	if len(contenu) > maxTailleFichier {
+		return fmt.Errorf("fichier trop volumineux (max 64 Ko)")
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	nom = filepath.Base(nom)
+	if nom == "." || nom == ".." || nom == "" {
+		return fmt.Errorf("nom de fichier invalide")
+	}
+	if _, existe := st.fichiers[nom]; !existe && len(st.fichiers) >= maxFichiersVirtuels {
+		return fmt.Errorf("nombre maximal de fichiers virtuels atteint (%d)", maxFichiersVirtuels)
+	}
+	st.fichiers[nom] = contenu
+	return nil
+}
+
+func (st *StockageFichiers) Lire(nom string) (string, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	c, ok := st.fichiers[filepath.Base(nom)]
+	return c, ok
+}
+
+func (st *StockageFichiers) Noms() []string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	noms := make([]string, 0, len(st.fichiers))
+	for f := range st.fichiers {
+		noms = append(noms, f)
+	}
+	sort.Strings(noms)
+	return noms
+}
+
 // Shell est un interpréteur restreint par équipe : pas de vrai shell système.
 type Shell struct {
 	CodeEquipe     string
 	DossierContenu string
 	Vol            *volcache.Cache
 	Depot          *state.Depot
-	repertoire     string            // toujours /evidence
-	fichiers       map[string]string // fichiers virtuels créés (netpol.yaml…)
-	mu             sync.Mutex
+	repertoire     string // toujours /evidence
+	stockage       *StockageFichiers
 }
 
 func NouveauShell(code, dossierContenu string, vol *volcache.Cache, depot *state.Depot) *Shell {
+	return NouveauShellAvecStockage(code, dossierContenu, vol, depot, nil)
+}
+
+func NouveauShellAvecStockage(code, dossierContenu string, vol *volcache.Cache, depot *state.Depot, stockage *StockageFichiers) *Shell {
+	if stockage == nil {
+		stockage = NouveauStockageFichiers()
+	}
 	return &Shell{
 		CodeEquipe: code, DossierContenu: dossierContenu, Vol: vol, Depot: depot,
-		repertoire: "/evidence", fichiers: map[string]string{},
+		repertoire: "/evidence", stockage: stockage,
 	}
 }
 
@@ -138,20 +191,7 @@ const (
 
 // EcrireFichier enregistre un fichier virtuel créé par la ou le stagiaire.
 func (s *Shell) EcrireFichier(nom, contenu string) error {
-	if len(contenu) > maxTailleFichier {
-		return fmt.Errorf("fichier trop volumineux (max 64 Ko)")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	nom = filepath.Base(nom)
-	if nom == "." || nom == ".." || nom == "" {
-		return fmt.Errorf("nom de fichier invalide")
-	}
-	if _, existe := s.fichiers[nom]; !existe && len(s.fichiers) >= maxFichiersVirtuels {
-		return fmt.Errorf("nombre maximal de fichiers virtuels atteint (%d)", maxFichiersVirtuels)
-	}
-	s.fichiers[nom] = contenu
-	return nil
+	return s.stockage.Ecrire(nom, contenu)
 }
 
 func (s *Shell) commandeKubectl(args []string) (string, []string, error) {
@@ -161,9 +201,7 @@ func (s *Shell) commandeKubectl(args []string) (string, []string, error) {
 	// apply -f netpol.yaml
 	for i := 0; i < len(args)-1; i++ {
 		if args[i] == "-f" && args[i+1] != "-" {
-			s.mu.Lock()
-			contenu := s.fichiers[filepath.Base(args[i+1])]
-			s.mu.Unlock()
+			contenu, _ := s.stockage.Lire(args[i+1])
 			if contenu == "" {
 				return "", nil, fmt.Errorf("fichier introuvable : %s (créez-le avec cat > %s <<'EOF')", args[i+1], args[i+1])
 			}
@@ -194,11 +232,7 @@ func (s *Shell) commandeLS(args []string) (string, []string, error) {
 		"vol-cache/", "attack-manifests/", "memory-artifacts/",
 		"k8s-audit.jsonl", "falco-alerts.json",
 	}
-	s.mu.Lock()
-	for f := range s.fichiers {
-		entrees = append(entrees, f)
-	}
-	s.mu.Unlock()
+	entrees = append(entrees, s.stockage.Noms()...)
 	return strings.Join(entrees, "  ") + "\n", nil, nil
 }
 
@@ -209,12 +243,9 @@ func (s *Shell) resoudre(chemin string) (string, error) {
 	}
 	base := filepath.Base(chemin)
 	// fichiers virtuels de l'équipe
-	s.mu.Lock()
-	if c, ok := s.fichiers[base]; ok {
-		s.mu.Unlock()
+	if c, ok := s.stockage.Lire(base); ok {
 		return c, nil
 	}
-	s.mu.Unlock()
 	// preuves réelles
 	relatif := strings.TrimPrefix(chemin, "/evidence/")
 	relatif = strings.TrimPrefix(relatif, "evidence/")
